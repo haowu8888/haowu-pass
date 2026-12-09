@@ -85,6 +85,8 @@ Content-Type: application/json
 | `POST /api/apps/v1/wallet/refund` `{ userId, idemKey }` | 按扣费时的 `idemKey` 原数退回，只退一次 |
 | `POST /api/apps/v1/wallet/grant` `{ userId, amount, idemKey, note }` | 赠送（活动、迁移老余额） |
 | `GET /api/apps/v1/products` | 本应用在售商品，可在应用里展示价目表，购买跳回通行证 `/#shop` |
+| `GET /api/apps/v1/users/:id/ledger` | 本应用的余额流水（最近 50 条）和当前余额 |
+| `POST /api/apps/v1/users/import` `{ email, passwordHash, balance, idemKey, createdAt }` | 迁移老用户：邮箱不存在就用原 scrypt 密码哈希建号（用户用原密码登录），已存在就沿用；`balance` 按 `idemKey` 一次性转入。迁移过余额的用户第一次单点登录不再发新用户赠送 |
 
 建议用法：任务开始前 `consume`（idemKey 用任务 ID），任务失败 `refund`。
 

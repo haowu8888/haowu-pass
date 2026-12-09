@@ -7,7 +7,7 @@ import { AppError, badRequest, forbidden, notFound, unauthorized } from './share
 import { createRateLimiter } from './shared/ratelimit.js';
 import { createAudit, createSettings } from './features/settings.js';
 import { createMailer } from './features/mailer.js';
-import { createAuth, publicUser, SESSION_COOKIE, SESSION_MAX_AGE_SEC } from './features/auth.js';
+import { createAuth, normalizeEmail, publicUser, SESSION_COOKIE, SESSION_MAX_AGE_SEC } from './features/auth.js';
 import { createApps, publicApp } from './features/apps.js';
 import { createWallet } from './features/wallet.js';
 import { createLicenses, loadSigningKey, publicLicense } from './features/licenses.js';
@@ -216,6 +216,38 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   }, APP);
 
   get('/api/apps/v1/products', (ctx) => ({ items: products.listActive(ctx.app.id).map(publicProduct) }), APP);
+
+  get('/api/apps/v1/users/:id/ledger', (ctx) => {
+    const user = appUser(ctx.params.id);
+    return { items: wallet.listLedger({ userId: user.id, appId: ctx.app.id, limit: Number(ctx.query.limit) || 50 }), balance: wallet.balance(user.id, ctx.app.id) };
+  }, APP);
+
+  /**
+   * 迁移老用户：邮箱不存在就用原密码哈希建号（用户拿原密码直接登录通行证），已存在就沿用；
+   * balance 按 idemKey 一次性转入本应用余额。重复调用安全。
+   */
+  post('/api/apps/v1/users/import', async (ctx) => {
+    const email = normalizeEmail(ctx.body.email);
+    const hash = String(ctx.body.passwordHash || '');
+    if (!/^scrypt\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/.test(hash)) throw badRequest('passwordHash 应为 scrypt$盐$密钥 格式');
+    const balance = Number(ctx.body.balance || 0);
+    if (!Number.isSafeInteger(balance) || balance < 0) throw badRequest('balance 应为非负整数');
+    const idemKey = String(ctx.body.idemKey || '');
+    if (balance > 0 && !idemKey) throw badRequest('转入余额时需要 idemKey');
+    const createdAt = ctx.body.createdAt && !Number.isNaN(Date.parse(ctx.body.createdAt)) ? new Date(ctx.body.createdAt).toISOString() : nowIso();
+    let user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    const created = !user;
+    if (!user) {
+      const r = db.prepare('INSERT INTO users (email, password_hash, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(email, hash, String(ctx.body.displayName || '').trim().slice(0, 30), config.adminEmails.has(email) ? 'admin' : 'user', createdAt);
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid);
+    }
+    const w = balance > 0
+      ? wallet.change({ userId: user.id, appId: ctx.app.id, delta: balance, type: 'grant', idemKey, note: `从${ctx.app.name}迁移余额` })
+      : { balance: wallet.balance(user.id, ctx.app.id) };
+    audit.log({ action: 'app.user.import', target: email, detail: { app: ctx.app.id, created, balance }, ip: ctx.ip });
+    return { user: publicUser(user), created, balance: w.balance };
+  }, APP);
 
   // ---------- 桌面软件授权 ----------
   get('/api/license/public-key', () => ({ alg: 'Ed25519', kid: licenses.kid, publicKey: licenses.publicKey.toString('base64') }), EXTERNAL);

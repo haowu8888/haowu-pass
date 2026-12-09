@@ -235,3 +235,31 @@ test('后台：调余额要写原因、停用用户、概览收入', async (t) =
   assert.equal(sum.data.users, 2);
   assert.equal((await admin.get('/api/admin/audit')).data.items[0].action, 'admin.user.status');
 });
+
+test('迁移老用户：原密码能登录、余额只转一次、迁移过的不再送新用户积分', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  const { data } = await admin.post('/api/admin/apps', { id: 'tail', name: '寻境', redirectUris: ['https://trip.test/cb'], welcomePoints: 5 });
+  const app = s.client();
+  const { hashPassword } = await import('../src/features/auth.js');
+  const hash = await hashPassword('oldpass123');
+  const imp = (body) => app.post('/api/apps/v1/users/import', body, { headers: basic('tail', data.secret) });
+  assert.equal((await imp({ email: 'old@b.com', passwordHash: 'plain', balance: 0 })).status, 400);
+  const first = await imp({ email: 'Old@b.com', passwordHash: hash, balance: 10, idemKey: 'migrate:1', createdAt: '2026-12-03T08:45:00Z' });
+  assert.equal(first.data.created, true);
+  assert.equal(first.data.balance, 10);
+  const again = await imp({ email: 'old@b.com', passwordHash: hash, balance: 10, idemKey: 'migrate:1' });
+  assert.equal(again.data.created, false);
+  assert.equal(again.data.balance, 10);
+  assert.equal(again.data.user.id, first.data.user.id);
+
+  const u = s.client();
+  assert.equal((await u.post('/api/auth/login', { email: 'old@b.com', password: 'oldpass123' })).status, 200);
+  const a = await u.get('/oauth/authorize?client_id=tail&redirect_uri=https://trip.test/cb');
+  const code = new URL(a.headers.get('location')).searchParams.get('code');
+  const tok = await app.post('/oauth/token', { code, redirect_uri: 'https://trip.test/cb' }, { headers: basic('tail', data.secret) });
+  assert.equal(tok.data.balance, 10, '迁移用户不再送新用户积分');
+
+  const ledger = await app.get(`/api/apps/v1/users/${first.data.user.id}/ledger`, { headers: basic('tail', data.secret) });
+  assert.equal(ledger.data.balance, 10);
+  assert.equal(ledger.data.items[0].note, '从寻境迁移余额');
+});

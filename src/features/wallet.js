@@ -52,9 +52,10 @@ export function createWallet({ db, now }) {
     balance,
     change,
 
-    /** 用户第一次通过单点登录进入某个应用时，发一次新用户赠送 */
+    /** 用户第一次通过单点登录进入某个应用时，发一次新用户赠送；在这个应用已有流水（比如迁移过来的老用户）就不送 */
     ensureWelcome(userId, app) {
-      if (app.welcome_points > 0) {
+      const touched = db.prepare('SELECT 1 FROM ledger WHERE user_id = ? AND app_id = ? LIMIT 1').get(userId, app.id);
+      if (app.welcome_points > 0 && !touched) {
         change({ userId, appId: app.id, delta: app.welcome_points, type: 'welcome', idemKey: `welcome:${userId}`, note: '新用户赠送' });
       }
     },

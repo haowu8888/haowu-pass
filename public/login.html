@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>登录 · Haowu 通行证</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/login.js"></script>
+</head>
+<body>
+<div class="auth-page">
+  <div class="auth-card">
+    <a class="brand" href="/"><span class="seal">通</span><span id="site-name">Haowu 通行证</span></a>
+    <p class="auth-from" id="from-app" hidden></p>
+    <div class="card auth-form-card">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="login" aria-selected="true">登录</button>
+        <button type="button" role="tab" data-tab="register" aria-selected="false">注册</button>
+        <button type="button" role="tab" data-tab="reset" aria-selected="false" hidden>找回密码</button>
+      </div>
+      <form class="auth-form" id="auth-form" novalidate>
+        <div class="field">
+          <label for="email">邮箱</label>
+          <input id="email" name="email" type="email" autocomplete="email" required>
+        </div>
+        <div class="field" data-show="register reset" hidden>
+          <label for="code">邮箱验证码</label>
+          <div class="code-row">
+            <input id="code" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+            <button class="btn" type="button" id="send-code">发送验证码</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="password" id="password-label">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" minlength="8" required>
+          <small data-show="register reset" hidden>至少 8 位</small>
+        </div>
+        <div class="field" data-show="register" hidden>
+          <label for="displayName">昵称（可不填）</label>
+          <input id="displayName" name="displayName" maxlength="30" autocomplete="nickname">
+        </div>
+        <p class="form-error" id="form-error" hidden></p>
+        <button class="btn primary" type="submit" id="submit">登录</button>
+      </form>
+    </div>
+    <p class="muted small" style="text-align:center">一个账号通用于 Haowu 旗下所有产品</p>
+  </div>
+</div>
+</body>
+</html>

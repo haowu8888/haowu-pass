@@ -1,0 +1,6 @@
+data
+backups
+.env
+.dev
+.git
+test

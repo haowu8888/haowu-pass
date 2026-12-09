@@ -1,0 +1,16 @@
+{
+  "name": "haowu-pass",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Haowu 通行证：统一账号、钱包、订单收款、软件授权",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node --no-warnings src/server.js",
+    "start": "node --no-warnings src/server.js",
+    "backup": "node --no-warnings scripts/backup.js",
+    "test": "node --no-warnings --test --test-timeout=60000 \"test/*.test.js\""
+  }
+}

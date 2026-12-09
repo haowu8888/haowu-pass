@@ -1,0 +1,123 @@
+# Haowu 通行证：旧服务器（主机组 outline-server）上拉代码 → 测试 → 构建镜像 → 备份数据 → 发布 → 健康检查
+# 运行数据在 target 目录下，重建容器不丢：data/（数据库 + 授权签名私钥 license-signing.pem）、backups/（每次发布前的备份）
+# 私钥丢了已发的授权全部失效：data/ 要和 backups/ 一起定期拷到别处
+#
+# 部署环境（环境与主机 → 环境）的变量：
+#   PASS_PUBLIC_URL   用户访问地址，如 https://pass.haowu.fun（必填；易支付回调、单点登录跳转都由它拼出）
+#   PASS_PORT         宿主机端口，只绑 127.0.0.1，由反向代理转发（必填）
+#   PASS_ADMIN_EMAILS 管理员邮箱，逗号分隔（必填）
+#   PASS_TRUST_PROXY  反向代理层数，默认 1
+# 易支付、发信邮箱在网页后台里配，存在数据库，不放流水线变量
+name: haowu-pass
+concurrency:
+  group: haowu-pass-prod
+retention:
+  runs: 30
+stages:
+  - name: 发布
+    jobs:
+      - name: deploy
+        timeout: 30m
+        deploy:
+          hosts: outline-server
+          target: /opt/haowu-pass
+        env:
+          REPO: https://github.com/haowu8888/haowu-pass.git
+          BRANCH: main
+          NODE_IMAGE: node:24-alpine
+        steps:
+          - name: 检查配置
+            run: |
+              [ -n "${PASS_PUBLIC_URL:-}" ] || { echo "请在部署环境里设置变量 PASS_PUBLIC_URL"; exit 1; }
+              [ -n "${PASS_PORT:-}" ] || { echo "请在部署环境里设置变量 PASS_PORT"; exit 1; }
+              [ -n "${PASS_ADMIN_EMAILS:-}" ] || { echo "请在部署环境里设置变量 PASS_ADMIN_EMAILS"; exit 1; }
+              if docker ps --format '{{.Names}} {{.Ports}}' | grep -v '^haowu-pass ' | grep -q ":$PASS_PORT->"; then
+                echo "端口 $PASS_PORT 已被其他容器占用，请修改部署环境的 PASS_PORT"; exit 1
+              fi
+          - name: 拉取代码
+            run: |
+              # 服务器直连 GitHub 常断：先确定目标提交，再经加速地址下载，核对提交号一致才构建，防止代理篡改代码
+              # 取目标提交：直连 GitHub 查（单次 20 秒，卡住就重试）；直连一直不通时让两个加速地址各查一次，两边一致才用
+              WANT=""
+              for i in 1 2 3 4 5 6; do
+                WANT="$(timeout 20 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote "$REPO" "refs/heads/$BRANCH" | cut -f1)"
+                [ -n "$WANT" ] && break
+                echo "直连 GitHub 查询提交号失败（$i/6）"; sleep 3
+              done
+              for i in 1 2 3; do
+                [ -n "$WANT" ] && break
+                A="$(timeout 30 git ls-remote "https://ghfast.top/$REPO" "refs/heads/$BRANCH" | cut -f1)"
+                B="$(timeout 30 git ls-remote "https://gh-proxy.com/$REPO" "refs/heads/$BRANCH" | cut -f1)"
+                if [ -n "$A" ] && [ "$A" = "$B" ]; then WANT="$A"; echo "直连不通，两个加速地址查到的提交一致"; else echo "加速地址查询失败或不一致（$i/3）：${A:-无} / ${B:-无}"; sleep 5; fi
+              done
+              [ -n "$WANT" ] || { echo "无法获取 $BRANCH 的提交号（直连 GitHub 和加速地址都失败）"; exit 1; }
+              echo "目标提交 $WANT"
+              rm -rf src && git init -q src
+              for url in "https://ghfast.top/$REPO" "https://gh-proxy.com/$REPO" "$REPO"; do
+                if timeout 300 git -C src -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q --depth 1 "$url" "$WANT" 2>/dev/null \
+                  || timeout 300 git -C src -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q --depth 1 "$url" "$BRANCH"; then
+                  [ "$(git -C src rev-parse FETCH_HEAD)" = "$WANT" ] && { echo "已从 ${url%%/https*} 拉取"; break; }
+                  echo "$url 返回的提交与 GitHub 不一致，跳过"
+                fi
+                [ "$url" = "$REPO" ] && { echo "拉取代码失败"; exit 1; }
+              done
+              git -C src reset -q --hard "$WANT"
+              git -C src log -1 --format='%h %s (%an, %ad)' --date=iso
+          - name: 测试
+            run: |
+              # 没有第三方依赖，直接在临时容器里跑；源码只读挂载
+              docker run --rm -v "$PWD/src:/app:ro" -w /app "$NODE_IMAGE" npm test
+          - name: 构建镜像
+            run: |
+              IMAGE="haowu-pass:$FLOW_RUN_NUMBER"
+              docker build -t "$IMAGE" -t haowu-pass:latest src
+              echo "$IMAGE" > image.txt
+          - name: 发布前备份
+            run: |
+              mkdir -p data backups
+              if docker ps --format '{{.Names}}' | grep -qx haowu-pass; then
+                docker exec haowu-pass npm run backup
+              else
+                echo "首次发布，没有运行中的旧版本，跳过备份"
+              fi
+          - name: 发布
+            run: |
+              IMAGE="$(cat image.txt)"
+              cat > compose.yaml <<'EOF'
+              services:
+                haowu-pass:
+                  image: ${IMAGE}
+                  container_name: haowu-pass
+                  restart: unless-stopped
+                  env_file: app.env
+                  ports:
+                    - "127.0.0.1:${PASS_PORT}:3000"
+                  volumes:
+                    - ./data:/app/data
+                    - ./backups:/app/backups
+              EOF
+              umask 077
+              printf 'IMAGE=%s\nPASS_PORT=%s\n' "$IMAGE" "$PASS_PORT" > .env
+              cat > app.env <<EOF
+              PORT=3000
+              HOST=0.0.0.0
+              APP_ORIGIN=$PASS_PUBLIC_URL
+              DATA_DIR=./data
+              BACKUP_DIR=./backups
+              BACKUP_RETENTION_DAYS=30
+              ADMIN_EMAILS=$PASS_ADMIN_EMAILS
+              TRUST_PROXY=${PASS_TRUST_PROXY:-1}
+              EOF
+              echo "发布 $IMAGE → $PASS_PUBLIC_URL（127.0.0.1:$PASS_PORT）"
+              docker compose -p haowu-pass up -d --remove-orphans
+          - name: 健康检查
+            run: |
+              for i in $(seq 1 30); do
+                if curl -fsS "http://127.0.0.1:$PASS_PORT/health"; then echo; echo "健康检查通过"; exit 0; fi
+                sleep 2
+              done
+              docker logs --tail 80 haowu-pass; exit 1
+          - name: 清理旧镜像
+            run: |
+              # 保留最近 3 个版本，方便回滚
+              docker images haowu-pass --format '{{.Tag}}' | grep -E '^[0-9]+$' | sort -rn | tail -n +4 | xargs -r -I{} docker rmi "haowu-pass:{}" || true

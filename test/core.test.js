@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { basic, seedUser, startTestServer } from './helpers.js';
+import { signParams } from '../src/features/epay.js';
+import { rawPublicKey, verifyToken } from '../src/features/licenses.js';
+
+const DAY = 86400_000;
+
+async function adminSetup(t) {
+  const s = await startTestServer();
+  t.after(() => s.close());
+  const admin = s.client();
+  const reg = await admin.post('/api/auth/register', { email: 'Boss@Example.com', password: 'password123' });
+  assert.equal(reg.status, 200);
+  assert.equal(reg.data.user.role, 'admin');
+  return { s, admin };
+}
+
+test('注册、登录、来源检查', async (t) => {
+  const { s } = await adminSetup(t);
+  const u = s.client();
+  const r = await u.post('/api/auth/register', { email: 'a@b.com', password: 'password123', displayName: '小明' });
+  assert.equal(r.data.user.role, 'user');
+  assert.equal((await u.get('/api/me')).data.user.email, 'a@b.com');
+  assert.equal((await u.post('/api/auth/register', { email: 'A@B.com', password: 'password123' })).data.error.code, 'EMAIL_TAKEN');
+
+  const v = s.client();
+  assert.equal((await v.post('/api/auth/login', { email: 'a@b.com', password: 'wrongpass1' })).status, 401);
+  assert.equal((await v.post('/api/auth/login', { email: 'a@b.com', password: 'password123' })).status, 200);
+  const evil = await v.post('/api/redeem', { code: 'x' }, { headers: { Origin: 'http://evil.test' } });
+  assert.equal(evil.status, 403);
+  assert.equal((await v.get('/api/admin/summary')).status, 403);
+  await v.post('/api/auth/logout', {});
+  assert.equal((await v.get('/api/me')).status, 401);
+});
+
+test('易支付下单、回调到账只算一次、金额不符拒绝', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  await admin.post('/api/admin/apps', { id: 'write', name: '智写无忧', kind: 'web' });
+  const p = await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '小包', priceCents: 990, points: 10 });
+  assert.equal(p.status, 200, JSON.stringify(p.data));
+  const saved = await admin.put('/api/admin/settings/epay', { enabled: true, gatewayUrl: 'https://pay.test/', pid: '1001', key: 'k3y', methods: ['alipay'] });
+  assert.equal(saved.data.epay.keyHint, '已设置（尾号 k3y）');
+
+  const u = s.client();
+  await u.post('/api/auth/register', { email: 'buyer@b.com', password: 'password123' });
+  const bad = await u.post('/api/orders', { productId: p.data.product.id, method: 'wechat' });
+  assert.equal(bad.data.error.code, 'PAY_METHOD_INVALID');
+  const o = await u.post('/api/orders', { productId: p.data.product.id, method: 'alipay' });
+  const pay = new URL(o.data.payUrl);
+  assert.equal(pay.origin + pay.pathname, 'https://pay.test/submit.php');
+  assert.equal(pay.searchParams.get('money'), '9.90');
+  assert.equal(pay.searchParams.get('sign'), signParams(Object.fromEntries([...pay.searchParams].filter(([k]) => k !== 'sign' && k !== 'sign_type')), 'k3y'));
+
+  const notify = (money) => {
+    const params = { pid: '1001', trade_no: 'T1', out_trade_no: o.data.order.orderNo, type: 'alipay', name: 'x', money, trade_status: 'TRADE_SUCCESS' };
+    return { ...params, sign: signParams(params, 'k3y'), sign_type: 'MD5' };
+  };
+  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: notify('0.01'), headers: { Origin: '' } })).data, 'fail');
+  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: { ...notify('9.90'), sign: '0'.repeat(32) } })).data, 'fail');
+  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: notify('9.90') })).data, 'success');
+  assert.equal((await u.request('GET', `/api/payments/epay/notify?${new URLSearchParams(notify('9.90'))}`)).data, 'success');
+
+  const me = await u.get('/api/me');
+  assert.deepEqual(me.data.wallets.map((w) => [w.appId, w.balance]), [['write', 10]]);
+  const orders = await u.get('/api/me/orders');
+  assert.equal(orders.data.items[0].status, 'paid');
+  const ledger = await u.get('/api/me/ledger');
+  assert.equal(ledger.data.items.length, 1);
+
+  const ret = await u.get(`/api/payments/epay/return?${new URLSearchParams(notify('9.90'))}`);
+  assert.equal(ret.status, 302);
+  assert.match(ret.headers.get('location'), /^\/\?payment=success&order=HP/);
+});
+
+test('单点登录 + 应用扣费、幂等、余额不足、退回', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  const created = await admin.post('/api/admin/apps', { id: 'tail', name: '寻境', redirectUris: ['https://trip.test/auth/callback'], welcomePoints: 10 });
+  const secret = created.data.secret;
+  const u = s.client();
+  await u.post('/api/auth/register', { email: 'u@b.com', password: 'password123' });
+
+  const bad = await u.get('/oauth/authorize?client_id=tail&redirect_uri=https://evil.test/cb');
+  assert.equal(bad.data.error.code, 'REDIRECT_URI_INVALID');
+  const anon = await s.client().get('/oauth/authorize?client_id=tail&redirect_uri=https://trip.test/auth/callback&state=xyz');
+  assert.match(anon.headers.get('location'), /^\/login\?app=.+&next=%2Foauth%2Fauthorize/);
+
+  const a = await u.get('/oauth/authorize?client_id=tail&redirect_uri=https://trip.test/auth/callback&state=xyz');
+  const loc = new URL(a.headers.get('location'));
+  assert.equal(loc.searchParams.get('state'), 'xyz');
+  const code = loc.searchParams.get('code');
+
+  const app = s.client();
+  assert.equal((await app.post('/oauth/token', { code, redirect_uri: 'https://trip.test/auth/callback' }, { headers: basic('tail', 'wrong') })).status, 401);
+  const tok = await app.post('/oauth/token', { code, redirect_uri: 'https://trip.test/auth/callback' }, { headers: basic('tail', secret) });
+  assert.equal(tok.data.user.email, 'u@b.com');
+  assert.equal(tok.data.balance, 10);
+  assert.equal((await app.post('/oauth/token', { code, redirect_uri: 'https://trip.test/auth/callback' }, { headers: basic('tail', secret) })).data.error.code, 'OAUTH_CODE_INVALID');
+
+  const userId = tok.data.user.id;
+  const consume = (amount, idemKey) => app.post('/api/apps/v1/wallet/consume', { userId, amount, idemKey, note: '生成行程' }, { headers: basic('tail', secret) });
+  assert.equal((await consume(3, 'job-1')).data.balance, 7);
+  const dup = await consume(3, 'job-1');
+  assert.equal(dup.data.balance, 7);
+  assert.equal(dup.data.duplicate, true);
+  assert.equal((await consume(4, 'job-1')).data.error.code, 'IDEM_KEY_REUSED');
+  const short = await consume(100, 'job-2');
+  assert.equal(short.status, 402);
+  assert.equal(short.data.error.balance, 7);
+  const refund = (k) => app.post('/api/apps/v1/wallet/refund', { userId, idemKey: k }, { headers: basic('tail', secret) });
+  assert.equal((await refund('job-1')).data.balance, 10);
+  assert.equal((await refund('job-1')).data.balance, 10);
+  assert.equal((await refund('nope')).status, 404);
+  // 再次单点登录不会重复送
+  const a2 = await u.get('/oauth/authorize?client_id=tail&redirect_uri=https://trip.test/auth/callback');
+  const code2 = new URL(a2.headers.get('location')).searchParams.get('code');
+  assert.equal((await app.post('/oauth/token', { code: code2, redirect_uri: 'https://trip.test/auth/callback' }, { headers: basic('tail', secret) })).data.balance, 10);
+});
+
+test('兑换码：点数和授权，用过不能再用，作废', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  await admin.post('/api/admin/apps', { id: 'write', name: '智写无忧' });
+  await admin.post('/api/admin/apps', { id: 'publisher', name: 'Publisher', kind: 'desktop', licensePrefix: 'PUB' });
+  const pts = await admin.post('/api/admin/redeem/batches', { appId: 'write', kind: 'points', points: 35, count: 2 });
+  assert.equal(pts.data.codes.length, 2);
+  assert.match(pts.data.codes[0], /^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
+  const lic = await admin.post('/api/admin/redeem/batches', { appId: 'publisher', kind: 'license', plan: '专业版', durationDays: 365, maxDevices: 2, count: 1 });
+
+  const u = s.client();
+  await u.post('/api/auth/register', { email: 'r@b.com', password: 'password123' });
+  const r1 = await u.post('/api/redeem', { code: pts.data.codes[0].toLowerCase().replaceAll('-', ' ') });
+  assert.equal(r1.data.balance, 35);
+  assert.equal((await u.post('/api/redeem', { code: pts.data.codes[0] })).data.error.code, 'REDEEM_USED');
+  const r2 = await u.post('/api/redeem', { code: lic.data.codes[0] });
+  assert.equal(r2.data.kind, 'license');
+  assert.match(r2.data.licenseKey, /^PUB-/);
+
+  const batches = (await admin.get('/api/admin/redeem/batches')).data.items;
+  const ptsBatch = batches.find((b) => b.kind === 'points');
+  assert.equal(ptsBatch.used, 1);
+  assert.equal((await admin.post(`/api/admin/redeem/batches/${ptsBatch.id}/void`, {})).data.voided, 1);
+  assert.equal((await u.post('/api/redeem', { code: pts.data.codes[1] })).data.error.code, 'REDEEM_VOID');
+  assert.equal((await u.post('/api/redeem', { code: 'short' })).data.error.code, 'REDEEM_FORMAT');
+});
+
+test('授权：激活、设备上限、签名、续签、解绑、试用、到期与续费', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  await admin.post('/api/admin/apps', { id: 'publisher', name: 'Publisher', kind: 'desktop', licensePrefix: 'PUB', trialDays: 7, offlineDays: 14 });
+  const prod = await admin.post('/api/admin/products', { appId: 'publisher', kind: 'license', name: '年付', priceCents: 19900, plan: '专业版', durationDays: 365, maxDevices: 2 });
+  await admin.put('/api/admin/settings/epay', { enabled: true, gatewayUrl: 'https://pay.test', pid: '1', key: 'k', methods: ['alipay'] });
+
+  const u = s.client();
+  await u.post('/api/auth/register', { email: 'l@b.com', password: 'password123' });
+  const o = await u.post('/api/orders', { productId: prod.data.product.id, method: 'alipay' });
+  await admin.post(`/api/admin/orders/${o.data.order.id}/mark-paid`, { note: '转账' });
+  const key = (await u.get('/api/me')).data.licenses[0].key;
+
+  const pc = s.client();
+  const act = (fp, name = '') => pc.post('/api/license/activate', { key, fingerprint: fp, deviceName: name, app: 'publisher' }, { headers: { Origin: '' } });
+  const first = await act('mg:aaaaaaaa', '办公室');
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const pub = Buffer.from((await pc.get('/api/license/public-key')).data.publicKey, 'base64');
+  assert.deepEqual(pub, rawPublicKey(s.signingKey));
+  const payload = verifyToken(first.data.token, pub);
+  assert.equal(payload.lic, key);
+  assert.equal(payload.fp, 'mg:aaaaaaaa');
+  assert.equal(payload.plan, '专业版');
+  assert.equal(Date.parse(payload.renewBefore) - s.clock.t, 14 * DAY);
+  const tampered = first.data.token.replace(/^./, (c) => (c === 'e' ? 'f' : 'e'));
+  assert.equal(verifyToken(tampered, pub), null);
+
+  assert.equal((await act('mg:aaaaaaaa')).status, 200);
+  assert.equal((await act('mg:bbbbbbbb', '家里')).status, 200);
+  assert.equal((await act('mg:cccccccc')).data.error.code, 'DEVICE_LIMIT');
+  assert.equal((await pc.post('/api/license/activate', { key: key.replaceAll('-', '').toLowerCase(), fingerprint: 'mg:bbbbbbbb' })).status, 200);
+  assert.equal((await pc.post('/api/license/activate', { key, fingerprint: 'mg:aaaaaaaa', app: 'other' })).data.error.code, 'LICENSE_APP_MISMATCH');
+  assert.equal((await pc.post('/api/license/refresh', { key, fingerprint: 'mg:cccccccc' })).data.error.code, 'DEVICE_REMOVED');
+
+  // 软件里退出授权释放名额
+  await pc.post('/api/license/deactivate', { key, fingerprint: 'mg:bbbbbbbb' });
+  assert.equal((await act('mg:cccccccc')).status, 200);
+
+  // 账号中心解绑：30 天最多 3 次
+  const devices = () => u.get('/api/me').then((r) => r.data.licenses[0]);
+  for (let i = 0; i < 3; i += 1) {
+    const l = await devices();
+    const d = l.devices.find((x) => x.status === 'active');
+    assert.equal((await u.post(`/api/me/licenses/${l.id}/devices/${d.id}/unbind`, {})).status, 200);
+    await act(`mg:new0000${i}`);
+  }
+  const l = await devices();
+  const d = l.devices.find((x) => x.status === 'active');
+  assert.equal((await u.post(`/api/me/licenses/${l.id}/devices/${d.id}/unbind`, {})).data.error.code, 'UNBIND_LIMIT');
+
+  // 试用：同一台电脑重复申请拿到同一个到期时间
+  const t1 = await pc.post('/api/license/trial', { app: 'publisher', fingerprint: 'mg:trial001' });
+  s.clock.advance(3 * DAY);
+  const t2 = await pc.post('/api/license/trial', { app: 'publisher', fingerprint: 'mg:trial001' });
+  assert.equal(t1.data.expiresAt, t2.data.expiresAt);
+  assert.equal(verifyToken(t2.data.token, pub).plan, 'trial');
+  s.clock.advance(5 * DAY);
+  assert.equal((await pc.post('/api/license/trial', { app: 'publisher', fingerprint: 'mg:trial001' })).data.expired, true);
+
+  // 到期后不能激活；再买一年从现在起算
+  s.clock.advance(400 * DAY);
+  assert.equal((await act('mg:new00000')).data.error.code, 'LICENSE_EXPIRED');
+  assert.equal((await u.get('/api/me')).status, 401, '登录 30 天过期');
+  await u.post('/api/auth/login', { email: 'l@b.com', password: 'password123' });
+  await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'password123' });
+  const o2 = await u.post('/api/orders', { productId: prod.data.product.id, method: 'alipay' });
+  await admin.post(`/api/admin/orders/${o2.data.order.id}/mark-paid`, {});
+  const renewed = await devices();
+  assert.equal(renewed.key, key);
+  assert.equal(Date.parse(renewed.expiresAt) - s.clock.t, 365 * DAY);
+  assert.equal((await act('mg:new00002')).status, 200);
+
+  // 停用
+  await admin.post(`/api/admin/licenses/${renewed.id}/status`, { status: 'revoked' });
+  assert.equal((await act('mg:new00002')).data.error.code, 'LICENSE_REVOKED');
+});
+
+test('后台：调余额要写原因、停用用户、概览收入', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  await admin.post('/api/admin/apps', { id: 'write', name: '智写无忧' });
+  const uid = await seedUser(s.db, 'x@b.com');
+  assert.equal((await admin.post(`/api/admin/users/${uid}/wallet`, { appId: 'write', delta: 5 })).status, 400);
+  assert.equal((await admin.post(`/api/admin/users/${uid}/wallet`, { appId: 'write', delta: 5, note: '补偿' })).data.balance, 5);
+  assert.equal((await admin.post(`/api/admin/users/${uid}/wallet`, { appId: 'write', delta: -9, note: '扣' })).status, 402);
+  const x = s.client();
+  await x.post('/api/auth/login', { email: 'x@b.com', password: 'password123' });
+  await admin.post(`/api/admin/users/${uid}/status`, { status: 'disabled' });
+  assert.equal((await x.get('/api/me')).status, 401);
+  assert.equal((await x.post('/api/auth/login', { email: 'x@b.com', password: 'password123' })).data.error.code, 'USER_DISABLED');
+  const sum = await admin.get('/api/admin/summary');
+  assert.equal(sum.data.users, 2);
+  assert.equal((await admin.get('/api/admin/audit')).data.items[0].action, 'admin.user.status');
+});

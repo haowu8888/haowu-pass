@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  clientIp, createRouter, readBody, readCookie, redirect, securityHeaders, sendJson, sendText, serveStatic, setCookie
+  clientIp, createRouter, parseBody, readCookie, readRawBody, redirect, securityHeaders, sendJson, sendText, serveStatic, setCookie
 } from './http/server-kit.js';
 import { AppError, badRequest, forbidden, notFound, unauthorized } from './shared/errors.js';
 import { createRateLimiter } from './shared/ratelimit.js';
@@ -11,7 +11,8 @@ import { createAuth, normalizeEmail, publicUser, SESSION_COOKIE, SESSION_MAX_AGE
 import { createApps, publicApp } from './features/apps.js';
 import { createWallet } from './features/wallet.js';
 import { createLicenses, loadSigningKey, publicLicense } from './features/licenses.js';
-import { createEpay } from './features/epay.js';
+import { createAlipay } from './features/alipay.js';
+import { createWxpay } from './features/wxpay.js';
 import { createProducts, publicProduct } from './features/products.js';
 import { createOrders, publicOrder } from './features/orders.js';
 import { createRedeem } from './features/redeem.js';
@@ -28,9 +29,10 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   const apps = createApps({ db, now });
   const wallet = createWallet({ db, now });
   const licenses = createLicenses({ db, apps, signingKey: signingKey || loadSigningKey(config), now });
-  const epay = createEpay({ settings, appOrigin: config.appOrigin, fetchImpl });
+  const alipay = createAlipay({ settings, appOrigin: config.appOrigin, now, fetchImpl });
+  const wxpay = createWxpay({ settings, appOrigin: config.appOrigin, now, fetchImpl });
   const products = createProducts({ db, apps, now });
-  const orders = createOrders({ db, products, wallet, licenses, epay, now, logger });
+  const orders = createOrders({ db, products, wallet, licenses, alipay, wxpay, now, logger });
   const redeem = createRedeem({ db, apps, wallet, licenses, now });
   const admin = createAdminQueries({ db, now, wallet, licenses });
 
@@ -69,7 +71,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   get('/api/config', () => ({
     siteName: config.siteName,
     mailEnabled: mailer.enabled(),
-    payment: epay.clientConfig(),
+    payment: orders.paymentConfig(),
     shop: shopSettings()
   }));
 
@@ -140,14 +142,24 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
 
   get('/api/products', (ctx) => ({ items: products.listActive(ctx.query.app || null).map(publicProduct) }));
 
-  post('/api/orders', (ctx) => {
-    const { order, payUrl } = orders.create({ userId: ctx.user.id, productId: ctx.body.productId, method: ctx.body.method });
-    return { order: orderOut(order), payUrl };
+  post('/api/orders', async (ctx) => {
+    const { order, payUrl, qrCode } = await orders.create({
+      userId: ctx.user.id,
+      productId: ctx.body.productId,
+      method: ctx.body.method,
+      ...meta(ctx)
+    });
+    return { order: orderOut(order), payUrl, qrCode };
   }, USER);
 
-  post('/api/orders/:id/pay', (ctx) => {
-    const { order, payUrl } = orders.payAgain({ userId: ctx.user.id, orderId: id(ctx.params.id), method: ctx.body.method });
-    return { order: orderOut(order), payUrl };
+  post('/api/orders/:id/pay', async (ctx) => {
+    const { order, payUrl, qrCode } = await orders.payAgain({
+      userId: ctx.user.id,
+      orderId: id(ctx.params.id),
+      method: ctx.body.method,
+      ...meta(ctx)
+    });
+    return { order: orderOut(order), payUrl, qrCode };
   }, USER);
 
   post('/api/orders/:id/sync', async (ctx) => ({ order: orderOut(await orders.sync({ userId: ctx.user.id, orderId: id(ctx.params.id) })) }), USER);
@@ -281,19 +293,21 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   }, EXTERNAL);
 
   // ---------- 支付回调 ----------
-  const epayNotify = (ctx) => {
-    const params = ctx.req.method === 'POST' && Object.keys(ctx.body).length ? ctx.body : ctx.query;
-    const r = orders.handleNotify(params);
+  post('/api/payments/alipay/notify', (ctx) => {
+    const r = orders.handleAlipayNotify(ctx.body);
     sendText(ctx.res, r.ok ? 200 : 400, r.ok ? 'success' : 'fail');
-  };
-  get('/api/payments/epay/notify', epayNotify, EXTERNAL);
-  post('/api/payments/epay/notify', epayNotify, EXTERNAL);
-  get('/api/payments/epay/return', (ctx) => {
-    const r = orders.handleNotify(ctx.query);
+  }, EXTERNAL);
+
+  get('/api/payments/alipay/return', (ctx) => {
     const no = String(ctx.query.out_trade_no || '');
-    const q = new URLSearchParams({ payment: r.ok ? 'success' : 'check' });
+    const q = new URLSearchParams({ payment: 'check' });
     if (/^[A-Za-z0-9]{1,40}$/.test(no)) q.set('order', no);
     redirect(ctx.res, `/?${q}#orders`);
+  }, EXTERNAL);
+
+  post('/api/payments/wxpay/notify', (ctx) => {
+    const r = orders.handleWxpayNotify(ctx.req.headers, ctx.rawBody || '');
+    sendJson(ctx.res, r.ok ? 200 : 400, r.ok ? { code: 'SUCCESS', message: '成功' } : { code: 'FAIL', message: '验签或处理失败' });
   }, EXTERNAL);
 
   // ---------- 后台 ----------
@@ -463,13 +477,19 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     return { secret };
   }, ADMIN);
 
-  get('/api/admin/settings', () => ({ epay: epay.adminSettings(), smtp: mailer.publicSettings(), shop: shopSettings() }), ADMIN);
-  put('/api/admin/settings/epay', (ctx) => {
-    epay.saveSettings(ctx.body);
-    act(ctx, 'admin.settings.epay', '', { enabled: Boolean(ctx.body.enabled), keyChanged: Boolean(ctx.body.key) });
-    return { epay: epay.adminSettings() };
+  get('/api/admin/settings', () => ({ alipay: alipay.adminSettings(), wxpay: wxpay.adminSettings(), smtp: mailer.publicSettings(), shop: shopSettings() }), ADMIN);
+  put('/api/admin/settings/alipay', (ctx) => {
+    alipay.saveSettings(ctx.body);
+    act(ctx, 'admin.settings.alipay', '', { enabled: Boolean(ctx.body.enabled), product: ctx.body.product, keyChanged: Boolean(ctx.body.privateKey) });
+    return { alipay: alipay.adminSettings() };
   }, ADMIN);
-  post('/api/admin/settings/epay/test', () => epay.test(), ADMIN);
+  post('/api/admin/settings/alipay/test', () => alipay.test(), ADMIN);
+  put('/api/admin/settings/wxpay', (ctx) => {
+    wxpay.saveSettings(ctx.body);
+    act(ctx, 'admin.settings.wxpay', '', { enabled: Boolean(ctx.body.enabled), product: ctx.body.product, keyChanged: Boolean(ctx.body.privateKey || ctx.body.apiV3Key) });
+    return { wxpay: wxpay.adminSettings() };
+  }, ADMIN);
+  post('/api/admin/settings/wxpay/test', () => wxpay.test(), ADMIN);
   put('/api/admin/settings/smtp', (ctx) => {
     mailer.saveSettings(ctx.body);
     act(ctx, 'admin.settings.smtp', '', { host: ctx.body.host, passChanged: Boolean(ctx.body.pass) });
@@ -502,7 +522,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   async function handle(req, res) {
     securityHeaders(res);
     const url = new URL(req.url, 'http://localhost');
-    const ctx = { req, res, url, params: {}, query: Object.fromEntries(url.searchParams), body: {}, ip: clientIp(req, config.trustProxy) };
+    const ctx = { req, res, url, params: {}, query: Object.fromEntries(url.searchParams), body: {}, rawBody: '', ip: clientIp(req, config.trustProxy) };
     try {
       const found = router.match(req.method, url.pathname);
       if (!found) {
@@ -516,7 +536,8 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
       ctx.params = params;
       if (!['GET', 'HEAD'].includes(req.method)) {
         if (!route.opts.external) checkOrigin(req);
-        ctx.body = await readBody(req);
+        ctx.rawBody = await readRawBody(req);
+        ctx.body = parseBody(ctx.rawBody, req.headers['content-type']);
       }
       if (route.opts.auth === 'user' || route.opts.auth === 'admin') {
         ctx.token = readCookie(req, SESSION_COOKIE);
@@ -542,5 +563,5 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     }
   }
 
-  return { handle, services: { auth, apps, wallet, licenses, products, orders, redeem, settings, epay, mailer, audit } };
+  return { handle, services: { auth, apps, wallet, licenses, products, orders, redeem, settings, alipay, wxpay, mailer, audit } };
 }

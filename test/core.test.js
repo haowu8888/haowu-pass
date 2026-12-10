@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { basic, seedUser, startTestServer } from './helpers.js';
-import { signParams } from '../src/features/epay.js';
 import { rawPublicKey, verifyToken } from '../src/features/licenses.js';
 
 const DAY = 86400_000;
@@ -34,13 +34,27 @@ test('注册、登录、来源检查', async (t) => {
   assert.equal((await v.get('/api/me')).status, 401);
 });
 
-test('易支付下单、回调到账只算一次、金额不符拒绝', async (t) => {
+function rsaPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return {
+    pubPem: publicKey.export({ type: 'spki', format: 'pem' }),
+    privPem: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
+}
+
+test('支付宝下单、RSA2 回调到账只算一次、金额不符拒绝', async (t) => {
   const { s, admin } = await adminSetup(t);
+  const appKeys = rsaPair();
+  const aliKeys = rsaPair();
   await admin.post('/api/admin/apps', { id: 'write', name: '智写无忧', kind: 'web' });
   const p = await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '小包', priceCents: 990, points: 10 });
   assert.equal(p.status, 200, JSON.stringify(p.data));
-  const saved = await admin.put('/api/admin/settings/epay', { enabled: true, gatewayUrl: 'https://pay.test/', pid: '1001', key: 'k3y', methods: ['alipay'] });
-  assert.equal(saved.data.epay.keyHint, '已设置（尾号 k3y）');
+  const saved = await admin.put('/api/admin/settings/alipay', {
+    enabled: true, appId: '2021001122334455', product: 'page',
+    privateKey: appKeys.privPem, alipayPublicKey: aliKeys.pubPem
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.alipay.enabled, true);
 
   const u = s.client();
   await u.post('/api/auth/register', { email: 'buyer@b.com', password: 'password123' });
@@ -48,18 +62,26 @@ test('易支付下单、回调到账只算一次、金额不符拒绝', async (t
   assert.equal(bad.data.error.code, 'PAY_METHOD_INVALID');
   const o = await u.post('/api/orders', { productId: p.data.product.id, method: 'alipay' });
   const pay = new URL(o.data.payUrl);
-  assert.equal(pay.origin + pay.pathname, 'https://pay.test/submit.php');
-  assert.equal(pay.searchParams.get('money'), '9.90');
-  assert.equal(pay.searchParams.get('sign'), signParams(Object.fromEntries([...pay.searchParams].filter(([k]) => k !== 'sign' && k !== 'sign_type')), 'k3y'));
+  assert.equal(pay.origin + pay.pathname, 'https://openapi.alipay.com/gateway.do');
+  assert.equal(pay.searchParams.get('method'), 'alipay.trade.page.pay');
+  const reqParams = Object.fromEntries(pay.searchParams);
+  const reqPayload = Object.keys(reqParams).filter((k) => k !== 'sign').sort().map((k) => `${k}=${reqParams[k]}`).join('&');
+  assert.equal(crypto.verify('RSA-SHA256', Buffer.from(reqPayload, 'utf8'), appKeys.pubPem, Buffer.from(reqParams.sign, 'base64')), true);
+  assert.equal(JSON.parse(reqParams.biz_content).total_amount, '9.90');
 
-  const notify = (money) => {
-    const params = { pid: '1001', trade_no: 'T1', out_trade_no: o.data.order.orderNo, type: 'alipay', name: 'x', money, trade_status: 'TRADE_SUCCESS' };
-    return { ...params, sign: signParams(params, 'k3y'), sign_type: 'MD5' };
+  const notify = (amount) => {
+    const params = {
+      app_id: '2021001122334455', trade_no: '20261210220014001', out_trade_no: o.data.order.orderNo,
+      total_amount: amount, trade_status: 'TRADE_SUCCESS', sign_type: 'RSA2'
+    };
+    const payload = Object.keys(params).filter((k) => k !== 'sign' && k !== 'sign_type').sort().map((k) => `${k}=${params[k]}`).join('&');
+    const sign = crypto.sign('RSA-SHA256', Buffer.from(payload, 'utf8'), aliKeys.privPem).toString('base64');
+    return { ...params, sign };
   };
-  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: notify('0.01'), headers: { Origin: '' } })).data, 'fail');
-  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: { ...notify('9.90'), sign: '0'.repeat(32) } })).data, 'fail');
-  assert.equal((await u.request('POST', '/api/payments/epay/notify', { form: notify('9.90') })).data, 'success');
-  assert.equal((await u.request('GET', `/api/payments/epay/notify?${new URLSearchParams(notify('9.90'))}`)).data, 'success');
+  assert.equal((await u.request('POST', '/api/payments/alipay/notify', { form: notify('0.01'), headers: { Origin: '' } })).data, 'fail');
+  assert.equal((await u.request('POST', '/api/payments/alipay/notify', { form: { ...notify('9.90'), sign: 'bad' } })).data, 'fail');
+  assert.equal((await u.request('POST', '/api/payments/alipay/notify', { form: notify('9.90') })).data, 'success');
+  assert.equal((await u.request('POST', '/api/payments/alipay/notify', { form: notify('9.90') })).data, 'success');
 
   const me = await u.get('/api/me');
   assert.deepEqual(me.data.wallets.map((w) => [w.appId, w.balance]), [['write', 10]]);
@@ -68,9 +90,9 @@ test('易支付下单、回调到账只算一次、金额不符拒绝', async (t
   const ledger = await u.get('/api/me/ledger');
   assert.equal(ledger.data.items.length, 1);
 
-  const ret = await u.get(`/api/payments/epay/return?${new URLSearchParams(notify('9.90'))}`);
+  const ret = await u.get(`/api/payments/alipay/return?${new URLSearchParams({ out_trade_no: o.data.order.orderNo })}`);
   assert.equal(ret.status, 302);
-  assert.match(ret.headers.get('location'), /^\/\?payment=success&order=HP/);
+  assert.match(ret.headers.get('location'), /^\/\?payment=check&order=HP/);
 });
 
 test('单点登录 + 应用扣费、幂等、余额不足、退回', async (t) => {
@@ -147,7 +169,12 @@ test('授权：激活、设备上限、签名、续签、解绑、试用、到�
   const { s, admin } = await adminSetup(t);
   await admin.post('/api/admin/apps', { id: 'publisher', name: 'Publisher', kind: 'desktop', licensePrefix: 'PUB', trialDays: 7, offlineDays: 14 });
   const prod = await admin.post('/api/admin/products', { appId: 'publisher', kind: 'license', name: '年付', priceCents: 19900, plan: '专业版', durationDays: 365, maxDevices: 2 });
-  await admin.put('/api/admin/settings/epay', { enabled: true, gatewayUrl: 'https://pay.test', pid: '1', key: 'k', methods: ['alipay'] });
+  const appKeys = rsaPair();
+  const aliKeys = rsaPair();
+  await admin.put('/api/admin/settings/alipay', {
+    enabled: true, appId: '2021001122334455', product: 'page',
+    privateKey: appKeys.privPem, alipayPublicKey: aliKeys.pubPem
+  });
 
   const u = s.client();
   await u.post('/api/auth/register', { email: 'l@b.com', password: 'password123' });

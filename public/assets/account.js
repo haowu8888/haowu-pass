@@ -1,4 +1,5 @@
 import { api, confirmAction, copy, dt, duration, h, money, mount, openForm, run, toast } from './ui.js';
+import { qrSvgDataUrl } from './qr.js';
 
 const root = document.getElementById('app');
 const METHOD_LABEL = { alipay: '支付宝', wechat: '微信支付' };
@@ -163,12 +164,57 @@ async function chooseMethod(title) {
   return ok ? picked : null;
 }
 
+function showQrPay({ order, method, qrCode }) {
+  const label = METHOD_LABEL[method] || method;
+  let timer = null;
+  let checking = false;
+  const statusText = h('p', { class: 'muted small' }, `请打开${label}扫一扫完成付款，付款后自动到账`);
+  const checkNow = async () => {
+    if (checking) return false;
+    checking = true;
+    try {
+      const r = await api('POST', `/api/orders/${order.id}/sync`, {});
+      if (r.order.status === 'paid') {
+        clearInterval(timer);
+        dialog.close();
+        toast('付款成功，已到账');
+        await refresh();
+        return true;
+      }
+      return false;
+    } finally {
+      checking = false;
+    }
+  };
+  const dialog = h('dialog', { class: 'dialog qr-dialog' },
+    h('h2', {}, `${label}扫码付款`),
+    h('p', { class: 'muted small' }, `${order.name} · `, h('strong', {}, money(order.amountCents))),
+    h('div', { class: 'qr-wrap' }, h('img', { class: 'qr', src: qrSvgDataUrl(qrCode), alt: `${label}收款二维码` })),
+    statusText,
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, '关闭'),
+      h('button', {
+        class: 'btn primary', type: 'button',
+        onclick: (e) => run(e.currentTarget, async () => {
+          if (!await checkNow()) toast('还没查到付款，如果已付款请稍等几秒再点', 'error');
+        })
+      }, '我已付款')));
+  timer = setInterval(() => { checkNow().catch(() => {}); }, 2500);
+  dialog.addEventListener('close', () => { clearInterval(timer); dialog.remove(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function buy(button, p) {
   const method = await chooseMethod(`购买 ${p.appName} · ${p.name}（${money(p.priceCents)}）`);
   if (!method) return;
   await run(button, async () => {
-    const { payUrl } = await api('POST', '/api/orders', { productId: p.id, method });
-    location.href = payUrl;
+    const { order, payUrl, qrCode } = await api('POST', '/api/orders', { productId: p.id, method });
+    if (payUrl) location.href = payUrl;
+    else if (qrCode) {
+      await refresh();
+      showQrPay({ order, method, qrCode });
+    }
   });
 }
 
@@ -228,8 +274,12 @@ async function payAgain(button, o) {
   const method = await chooseMethod(`继续付款：${o.name}（${money(o.amountCents)}）`);
   if (!method) return;
   await run(button, async () => {
-    const { payUrl } = await api('POST', `/api/orders/${o.id}/pay`, { method });
-    location.href = payUrl;
+    const { order, payUrl, qrCode } = await api('POST', `/api/orders/${o.id}/pay`, { method });
+    if (payUrl) location.href = payUrl;
+    else if (qrCode) {
+      await refresh();
+      showQrPay({ order, method, qrCode });
+    }
   });
 }
 

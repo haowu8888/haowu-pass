@@ -2,7 +2,7 @@ import { api, confirmAction, copy, dt, duration, h, money, mount, openForm, run,
 
 const main = document.getElementById('main');
 const ORDER_STATUS = { pending: ['待付款', 'warn'], paid: ['已完成', 'ok'], expired: ['已过期', ''], cancelled: ['已取消', ''] };
-const CHANNEL = { epay: '易支付', manual: '手动处理' };
+const CHANNEL = { alipay: '支付宝官方', wxpay: '微信支付官方', epay: '易支付', manual: '手动处理' };
 const METHOD = { alipay: '支付宝', wechat: '微信支付' };
 const LEDGER_TYPE = { welcome: '新用户赠送', grant: '赠送', recharge: '充值', redeem: '兑换码', consume: '使用', refund: '退回', adjust: '调整' };
 let appsCache = [];
@@ -490,20 +490,49 @@ async function apps() {
 }
 
 // ---------- 收款与邮件 ----------
+const ALIPAY_PRODUCTS = { auto: '自动（PC电脑/手机端）', page: '电脑网站支付', wap: '手机网站支付', precreate: '当面付扫码' };
+const WXPAY_PRODUCTS = { auto: '自动（PC扫码/手机H5）', native: 'Native 扫码支付', h5: 'H5 手机支付' };
+
 async function settings() {
   const s = await api('GET', '/api/admin/settings');
-  const editEpay = async () => {
+  const editAlipay = async () => {
     const ok = await openForm({
-      title: '易支付设置',
-      intro: `在易支付商户后台把异步通知地址设为 ${s.epay.notifyUrl}（多数网关以下单时传的地址为准）。`,
+      title: '支付宝官方设置',
+      intro: `使用支付宝开放平台 RSA2 接口。异步通知地址：${s.alipay.notifyUrl}`,
       fields: [
-        { name: 'enabled', label: '开启在线支付', type: 'checkbox', value: s.epay.enabled },
-        { name: 'gatewayUrl', label: '网关地址', value: s.epay.gatewayUrl, placeholder: 'https://pay.example.com' },
-        { name: 'pid', label: '商户 ID', value: s.epay.pid },
-        { name: 'key', label: '商户密钥', type: 'password', placeholder: s.epay.keyHint || '', hint: '不改就留空' },
-        { name: 'methods', label: '付款方式', type: 'checks', value: s.epay.methods, options: [{ value: 'alipay', label: '支付宝' }, { value: 'wechat', label: '微信支付' }] }
+        { name: 'enabled', label: '开启支付宝收款', type: 'checkbox', value: s.alipay.enabled },
+        {
+          name: 'product', label: '接入方式', type: 'select', value: s.alipay.product,
+          options: Object.entries(ALIPAY_PRODUCTS).map(([value, label]) => ({ value, label }))
+        },
+        { name: 'appId', label: 'AppID', value: s.alipay.appId, placeholder: '202100...' },
+        { name: 'privateKey', label: '应用私钥（RSA2）', type: 'textarea', rows: 3, placeholder: s.alipay.privateKeyHint || '支持 PEM 或纯 Base64 字符串', hint: '不改就留空' },
+        { name: 'alipayPublicKey', label: '支付宝公钥（RSA2）', type: 'textarea', rows: 3, placeholder: s.alipay.alipayPublicKeyHint || '支持 PEM 或纯 Base64 字符串', hint: '不改就留空；注意是「支付宝公钥」不是应用公钥' },
+        { name: 'gatewayUrl', label: '网关地址', value: s.alipay.gatewayUrl, hint: '正式环境默认 https://openapi.alipay.com/gateway.do' }
       ],
-      onSubmit: (v) => api('PUT', '/api/admin/settings/epay', v)
+      onSubmit: (v) => api('PUT', '/api/admin/settings/alipay', v)
+    });
+    if (ok) { toast('已保存'); settings(); }
+  };
+  const editWxpay = async () => {
+    const ok = await openForm({
+      title: '微信支付官方设置（APIv3）',
+      intro: `回调通知地址：${s.wxpay.notifyUrl}`,
+      fields: [
+        { name: 'enabled', label: '开启微信支付收款', type: 'checkbox', value: s.wxpay.enabled },
+        {
+          name: 'product', label: '接入方式', type: 'select', value: s.wxpay.product,
+          options: Object.entries(WXPAY_PRODUCTS).map(([value, label]) => ({ value, label }))
+        },
+        { name: 'mchid', label: '商户号（mchid）', value: s.wxpay.mchid, placeholder: '1600000000' },
+        { name: 'appid', label: '绑定 AppID', value: s.wxpay.appid, placeholder: 'wx...' },
+        { name: 'serialNo', label: '商户 API 证书序列号', value: s.wxpay.serialNo, placeholder: '十六进制序列号' },
+        { name: 'privateKey', label: '商户私钥（apiclient_key.pem）', type: 'textarea', rows: 3, placeholder: s.wxpay.privateKeyHint || '', hint: '不改就留空' },
+        { name: 'apiV3Key', label: 'APIv3 密钥（32 位）', type: 'password', placeholder: s.wxpay.apiV3KeyHint || '', hint: '不改就留空' },
+        { name: 'platformPublicKey', label: '微信支付公钥 / 平台证书', type: 'textarea', rows: 3, placeholder: s.wxpay.platformPublicKeyHint || '', hint: '不改就留空；支持微信支付公钥或平台证书 PEM' },
+        { name: 'platformSerial', label: '平台公钥 ID / 证书序列号（可选）', value: s.wxpay.platformSerial, placeholder: '如 PUB_KEY_ID_...，留空则不校验序列号' }
+      ],
+      onSubmit: (v) => api('PUT', '/api/admin/settings/wxpay', v)
     });
     if (ok) { toast('已保存'); settings(); }
   };
@@ -536,16 +565,32 @@ async function settings() {
   mount(main,
     title('收款与邮件'),
     h('div', { class: 'card section' },
-      h('div', { class: 'section-head' }, h('h2', {}, '易支付'), s.epay.enabled ? pill(['已开启', 'ok']) : pill(['未开启', ''])),
+      h('div', { class: 'section-head' }, h('h2', {}, '支付宝官方'), s.alipay.enabled ? pill(['已开启', 'ok']) : pill(['未开启', ''])),
       h('dl', { class: 'kv' },
-        h('dt', {}, '网关'), h('dd', {}, s.epay.gatewayUrl || '—'),
-        h('dt', {}, '商户 ID'), h('dd', {}, s.epay.pid || '—'),
-        h('dt', {}, '密钥'), h('dd', {}, s.epay.keyHint || '未设置'),
-        h('dt', {}, '付款方式'), h('dd', {}, s.epay.methods.map((m) => METHOD[m]).join('、') || '—'),
-        h('dt', {}, '回调地址'), h('dd', { class: 'mono small' }, s.epay.notifyUrl)),
-      h('div', { class: 'toolbar' }, btn('修改', editEpay, 'primary'), btn('测试连接', async () => {
-        const r = await api('POST', '/api/admin/settings/epay/test', {});
-        toast(`连接正常（${r.latencyMs} ms）${r.active === false ? '，但商户未激活' : ''}`, r.active === false ? 'error' : 'ok');
+        h('dt', {}, '接入方式'), h('dd', {}, ALIPAY_PRODUCTS[s.alipay.product] || s.alipay.product),
+        h('dt', {}, 'AppID'), h('dd', { class: 'mono' }, s.alipay.appId || '—'),
+        h('dt', {}, '应用私钥'), h('dd', {}, s.alipay.privateKeyHint || '未设置'),
+        h('dt', {}, '支付宝公钥'), h('dd', {}, s.alipay.alipayPublicKeyHint || '未设置'),
+        h('dt', {}, '异步通知'), h('dd', { class: 'mono small' }, s.alipay.notifyUrl),
+        h('dt', {}, '同步返回'), h('dd', { class: 'mono small' }, s.alipay.returnUrl)),
+      h('div', { class: 'toolbar' }, btn('修改', editAlipay, 'primary'), btn('测试连接', async () => {
+        const r = await api('POST', '/api/admin/settings/alipay/test', {});
+        toast(`支付宝接口连接正常（${r.latencyMs} ms）`);
+      }))),
+    h('div', { class: 'card section' },
+      h('div', { class: 'section-head' }, h('h2', {}, '微信支付官方（APIv3）'), s.wxpay.enabled ? pill(['已开启', 'ok']) : pill(['未开启', ''])),
+      h('dl', { class: 'kv' },
+        h('dt', {}, '接入方式'), h('dd', {}, WXPAY_PRODUCTS[s.wxpay.product] || s.wxpay.product),
+        h('dt', {}, '商户号'), h('dd', { class: 'mono' }, s.wxpay.mchid || '—'),
+        h('dt', {}, 'AppID'), h('dd', { class: 'mono' }, s.wxpay.appid || '—'),
+        h('dt', {}, '证书序列号'), h('dd', { class: 'mono small' }, s.wxpay.serialNo || '—'),
+        h('dt', {}, '商户私钥'), h('dd', {}, s.wxpay.privateKeyHint || '未设置'),
+        h('dt', {}, 'APIv3 密钥'), h('dd', {}, s.wxpay.apiV3KeyHint || '未设置'),
+        h('dt', {}, '平台公钥/证书'), h('dd', {}, s.wxpay.platformPublicKeyHint || '未设置'),
+        h('dt', {}, '异步通知'), h('dd', { class: 'mono small' }, s.wxpay.notifyUrl)),
+      h('div', { class: 'toolbar' }, btn('修改', editWxpay, 'primary'), btn('测试连接', async () => {
+        const r = await api('POST', '/api/admin/settings/wxpay/test', {});
+        toast(`微信支付接口连接正常（${r.latencyMs} ms）`);
       }))),
     h('div', { class: 'card section' },
       h('div', { class: 'section-head' }, h('h2', {}, '发信邮箱'), s.smtp.host ? pill(['已配置', 'ok']) : pill(['未配置', ''])),

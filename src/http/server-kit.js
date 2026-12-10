@@ -37,7 +37,7 @@ export function createRouter() {
   };
 }
 
-export async function readBody(req) {
+export async function readRawBody(req) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -45,9 +45,12 @@ export async function readBody(req) {
     if (size > MAX_BODY_BYTES) throw new AppError(413, 'BODY_TOO_LARGE', '请求内容太大');
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export function parseBody(text, contentType) {
   if (!text) return {};
-  const type = String(req.headers['content-type'] || '').split(';')[0].trim();
+  const type = String(contentType || '').split(';')[0].trim();
   if (type === 'application/x-www-form-urlencoded') return Object.fromEntries(new URLSearchParams(text));
   try {
     const parsed = JSON.parse(text);
@@ -56,6 +59,10 @@ export async function readBody(req) {
   } catch {
     throw badRequest('请求内容不是有效的 JSON');
   }
+}
+
+export async function readBody(req) {
+  return parseBody(await readRawBody(req), req.headers['content-type']);
 }
 
 export function sendJson(res, status, data) {

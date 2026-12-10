@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { tx } from '../db/connection.js';
-import { badRequest, conflict, notFound } from '../shared/errors.js';
+import { badRequest, conflict, notFound, unavailable } from '../shared/errors.js';
 
 const ORDER_TTL_MS = 24 * 3600 * 1000;
 
@@ -28,11 +28,23 @@ export function publicOrder(o, nowIso) {
   };
 }
 
-export function createOrders({ db, products, wallet, licenses, epay, now, logger = console }) {
+export function createOrders({ db, products, wallet, licenses, alipay, wxpay, now, logger = console }) {
   const iso = (ms = 0) => new Date(now().getTime() + ms).toISOString();
   const select = `SELECT o.*, a.name AS app_name, u.email AS user_email FROM orders o
     JOIN apps a ON a.id = o.app_id JOIN users u ON u.id = o.user_id`;
   const get = (id) => db.prepare(`${select} WHERE o.id = ?`).get(id) || null;
+  const providers = {
+    alipay: { channel: 'alipay', svc: alipay },
+    wechat: { channel: 'wxpay', svc: wxpay }
+  };
+
+  function pickProvider(method) {
+    const anyEnabled = alipay.clientConfig().enabled || wxpay.clientConfig().enabled;
+    if (!anyEnabled) throw unavailable('在线支付暂未开通，可以用兑换码', 'PAYMENT_DISABLED');
+    const p = providers[method];
+    if (!p || !p.svc.clientConfig().enabled) throw badRequest('不支持这种付款方式', 'PAY_METHOD_INVALID');
+    return p;
+  }
 
   const orderNo = () => {
     const d = now();
@@ -66,46 +78,70 @@ export function createOrders({ db, products, wallet, licenses, epay, now, logger
     if (o.status === 'paid') return { credited: false, order: o };
     // 过期后才付款的单照样到账，用户的钱已经付了
     if (o.status !== 'pending') throw conflict('订单已取消，请联系客服处理', 'ORDER_CANCELLED');
-    return { ...fulfil(o.id, { channel: 'epay', method: pay.method, tradeNo: pay.tradeNo }), order: o };
+    const method = pay.channel === 'wxpay' ? 'wechat' : 'alipay';
+    return { ...fulfil(o.id, { channel: pay.channel, method, tradeNo: pay.tradeNo }), order: o };
+  }
+
+  function handleGatewayNotify(pay, source) {
+    if (!pay) return { ok: false };
+    try {
+      const r = completeFromGateway(pay);
+      return { ok: true, orderNo: pay.orderNo, credited: r.credited };
+    } catch (err) {
+      logger.error?.(JSON.stringify({ event: `${source}_notify_rejected`, orderNo: pay.orderNo, code: err.code, message: err.message }));
+      return { ok: false, orderNo: pay.orderNo };
+    }
   }
 
   return {
     get,
     fulfil,
 
-    create({ userId, productId, method }) {
+    paymentConfig() {
+      const methods = [];
+      if (alipay.clientConfig().enabled) methods.push('alipay');
+      if (wxpay.clientConfig().enabled) methods.push('wechat');
+      return { enabled: methods.length > 0, methods };
+    },
+
+    async create({ userId, productId, method, ip = '', userAgent = '' }) {
+      const { channel, svc } = pickProvider(method);
       const p = products.get(Number(productId));
       if (!p || !p.active) throw badRequest('商品已下架或价格有变，请刷新后重新选择', 'PRODUCT_NOT_FOUND');
       const no = orderNo();
       const r = db.prepare(`
         INSERT INTO orders (order_no, user_id, product_id, app_id, kind, name, amount_cents, points, plan, duration_days,
           max_devices, channel, pay_method, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'epay', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(no, userId, p.id, p.app_id, p.kind, `${p.app_name} · ${p.name}`, p.price_cents, p.points, p.plan,
-        p.duration_days, p.max_devices, String(method || ''), iso(ORDER_TTL_MS), iso());
+        p.duration_days, p.max_devices, channel, method, iso(ORDER_TTL_MS), iso());
       const order = get(r.lastInsertRowid);
-      return { order, payUrl: epay.payUrl(order, method) };
+      try {
+        const pay = await svc.createPayment(order, { ip, userAgent });
+        return { order, payUrl: pay.payUrl || null, qrCode: pay.qrCode || null };
+      } catch (err) {
+        db.prepare('DELETE FROM orders WHERE id = ?').run(order.id);
+        throw err;
+      }
     },
 
     /** 未付款的单可以换付款方式重新去付 */
-    payAgain({ userId, orderId, method }) {
+    async payAgain({ userId, orderId, method, ip = '', userAgent = '' }) {
+      const { channel, svc } = pickProvider(method);
       const o = get(orderId);
       if (!o || o.user_id !== userId) throw notFound('订单不存在');
       if (o.status !== 'pending' || o.expires_at <= iso()) throw badRequest('订单已过期或已完成，请重新下单', 'ORDER_NOT_PAYABLE');
-      db.prepare('UPDATE orders SET pay_method = ? WHERE id = ?').run(String(method || ''), o.id);
-      return { order: get(o.id), payUrl: epay.payUrl(o, method) };
+      const pay = await svc.createPayment(o, { ip, userAgent });
+      db.prepare('UPDATE orders SET channel = ?, pay_method = ? WHERE id = ?').run(channel, method, o.id);
+      return { order: get(o.id), payUrl: pay.payUrl || null, qrCode: pay.qrCode || null };
     },
 
-    handleNotify(params) {
-      const pay = epay.parseNotify(params);
-      if (!pay) return { ok: false };
-      try {
-        const r = completeFromGateway(pay);
-        return { ok: true, orderNo: pay.orderNo, credited: r.credited };
-      } catch (err) {
-        logger.error?.(JSON.stringify({ event: 'epay_notify_rejected', orderNo: pay.orderNo, code: err.code, message: err.message }));
-        return { ok: false, orderNo: pay.orderNo };
-      }
+    handleAlipayNotify(params) {
+      return handleGatewayNotify(alipay.parseNotify(params), 'alipay');
+    },
+
+    handleWxpayNotify(headers, rawBody) {
+      return handleGatewayNotify(wxpay.parseNotify(headers, rawBody), 'wxpay');
     },
 
     /** 用户从支付页回来或点「我已付款」时，主动去网关查一次，防止回调丢了 */
@@ -113,7 +149,9 @@ export function createOrders({ db, products, wallet, licenses, epay, now, logger
       const o = get(orderId);
       if (!o || (userId !== null && o.user_id !== userId)) throw notFound('订单不存在');
       if (o.status === 'pending') {
-        const pay = await epay.query(o.order_no);
+        let pay = { paid: false };
+        if (o.channel === 'wxpay' || o.pay_method === 'wechat') pay = await wxpay.query(o.order_no);
+        else if (o.channel === 'alipay' || o.pay_method === 'alipay') pay = await alipay.query(o.order_no);
         if (pay.paid) completeFromGateway(pay);
       }
       return get(o.id);

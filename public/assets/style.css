@@ -309,3 +309,6 @@ td.actions .btn { margin-left: 4px; }
 .auth-form-card { display: flex; flex-direction: column; gap: 16px; }
 .topbar .inner.wide { max-width: none; }
 .topbar .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+.qr-dialog { text-align: center; }
+.qr-wrap { display: flex; justify-content: center; padding: 8px 0; }
+.qr { width: 220px; height: 220px; border-radius: 10px; border: 1px solid var(--line); background: #fff; padding: 8px; }

@@ -87,46 +87,62 @@ export async function copy(text) {
 export function openForm({ title, intro, fields, submitText = '保存', danger = false, onSubmit }) {
   return new Promise((resolve) => {
     const error = h('p', { class: 'form-error', hidden: true });
-    const inputs = {};
-    const rows = fields.map((f) => {
+    const entries = fields.map((f) => {
       const id = `f-${f.name}`;
       let input;
+      let row;
       if (f.type === 'select') {
         input = h('select', { id, name: f.name }, f.options.map((o) => h('option', { value: o.value, selected: String(o.value) === String(f.value ?? '') }, o.label)));
       } else if (f.type === 'textarea') {
         input = h('textarea', { id, name: f.name, rows: f.rows || 4, placeholder: f.placeholder }, f.value ?? '');
       } else if (f.type === 'checkbox') {
         input = h('input', { id, name: f.name, type: 'checkbox', checked: Boolean(f.value) });
-        inputs[f.name] = input;
-        return h('label', { class: 'check' }, input, f.label, f.hint && h('small', {}, f.hint));
+        row = h('label', { class: 'check' }, input, f.label, f.hint && h('small', {}, f.hint));
       } else if (f.type === 'checks') {
         const boxes = f.options.map((o) => h('label', { class: 'check inline' },
           h('input', { type: 'checkbox', value: o.value, checked: (f.value || []).includes(o.value) }), o.label));
-        inputs[f.name] = { checks: boxes.map((b) => b.querySelector('input')) };
-        return h('fieldset', { class: 'field' }, h('legend', {}, f.label), h('div', { class: 'checks' }, boxes), f.hint && h('small', {}, f.hint));
+        input = { checks: boxes.map((b) => b.querySelector('input')) };
+        row = h('fieldset', { class: 'field' }, h('legend', {}, f.label), h('div', { class: 'checks' }, boxes), f.hint && h('small', {}, f.hint));
       } else {
         input = h('input', { id, name: f.name, type: f.type || 'text', value: f.value ?? '', placeholder: f.placeholder, required: f.required, autocomplete: f.autocomplete || 'off', step: f.step, min: f.min });
       }
-      inputs[f.name] = input;
-      return h('div', { class: 'field' }, h('label', { for: id }, f.label), input, f.hint && h('small', {}, f.hint));
+      row ||= h('div', { class: 'field' }, h('label', { for: id }, f.label), input, f.hint && h('small', {}, f.hint));
+      return { field: f, input, row };
     });
-    const submit = h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'submit' }, submitText);
-    const dialog = h('dialog', { class: 'dialog' },
-      h('form', { method: 'dialog' },
-        h('h2', {}, title),
-        intro && h('p', { class: 'muted' }, intro),
-        rows,
-        error,
-        h('div', { class: 'actions' },
-          h('button', { class: 'btn', type: 'button', onclick: () => dialog.close('cancel') }, '取消'),
-          submit)));
-    dialog.querySelector('form').addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const readValues = (includeHidden = false) => {
       const values = {};
-      for (const [k, el] of Object.entries(inputs)) {
-        if (el.checks) values[k] = el.checks.filter((c) => c.checked).map((c) => c.value);
-        else values[k] = el.type === 'checkbox' ? el.checked : el.value.trim();
+      for (const { field, input, row } of entries) {
+        if (!includeHidden && row.hidden) continue;
+        if (input.checks) values[field.name] = input.checks.filter((c) => c.checked).map((c) => c.value);
+        else values[field.name] = input.type === 'checkbox' ? input.checked : input.value.trim();
       }
+      return values;
+    };
+    const syncVisibility = () => {
+      const vals = readValues(true);
+      for (const { field, input, row } of entries) {
+        if (!field.when) continue;
+        const show = Boolean(field.when(vals));
+        row.hidden = !show;
+        if (input.checks) input.checks.forEach((c) => { c.disabled = !show; });
+        else input.disabled = !show;
+      }
+    };
+    syncVisibility();
+    const submit = h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'submit' }, submitText);
+    const form = h('form', { method: 'dialog' },
+      h('h2', {}, title),
+      intro && h('p', { class: 'muted' }, intro),
+      entries.map((e) => e.row),
+      error,
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => dialog.close('cancel') }, '取消'),
+        submit));
+    const dialog = h('dialog', { class: 'dialog' }, form);
+    form.addEventListener('change', syncVisibility);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const values = readValues(false);
       submit.disabled = true;
       error.hidden = true;
       try {

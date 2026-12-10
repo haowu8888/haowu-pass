@@ -39,7 +39,7 @@ export function createRedeem({ db, apps, wallet, licenses, now }) {
       });
     },
 
-    redeem({ userId, code: raw }) {
+    redeem({ userId, code: raw, note = '兑换码' }) {
       const code = normalizeCode(raw);
       if (!CODE_PATTERN.test(code)) throw badRequest('兑换码格式不对，应为 16 位字母和数字，例如 ABCD-EFGH-JKMN-PQRS', 'REDEEM_FORMAT');
       return tx(db, () => {
@@ -52,7 +52,7 @@ export function createRedeem({ db, apps, wallet, licenses, now }) {
           .run(userId, iso(), row.id);
         if (r.changes !== 1) throw badRequest('这个兑换码已经用过了', 'REDEEM_USED');
         if (row.kind === 'points') {
-          const w = wallet.change({ userId, appId: row.app_id, delta: row.points, type: 'redeem', idemKey: `redeem:${row.id}`, ref: `****${row.hint}`, note: '兑换码' });
+          const w = wallet.change({ userId, appId: row.app_id, delta: row.points, type: 'redeem', idemKey: `redeem:${row.id}`, ref: `****${row.hint}`, note });
           return { kind: 'points', appId: row.app_id, appName: row.app_name, points: row.points, pointsName: row.points_name, balance: w.balance };
         }
         const lic = licenses.grant({ userId, appId: row.app_id, plan: row.plan, durationDays: row.duration_days, maxDevices: row.max_devices, source: `redeem:${row.id}` });

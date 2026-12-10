@@ -2,7 +2,7 @@ import { api, confirmAction, copy, dt, duration, h, money, mount, openForm, run,
 
 const main = document.getElementById('main');
 const ORDER_STATUS = { pending: ['待付款', 'warn'], paid: ['已完成', 'ok'], expired: ['已过期', ''], cancelled: ['已取消', ''] };
-const CHANNEL = { epay: '易支付', manual: '手动确认' };
+const CHANNEL = { epay: '易支付', manual: '手动处理' };
 const METHOD = { alipay: '支付宝', wechat: '微信支付' };
 const LEDGER_TYPE = { welcome: '新用户赠送', grant: '赠送', recharge: '充值', redeem: '兑换码', consume: '使用', refund: '退回', adjust: '调整' };
 let appsCache = [];
@@ -49,6 +49,79 @@ async function overview() {
       table(['应用', '收入', '订单数'], s.byApp.map((a) => h('tr', {}, h('td', {}, a.appName), h('td', { class: 'num' }, money(a.cents)), h('td', { class: 'num' }, a.n))))));
 }
 
+// ---------- 手动充值 & 代用兑换码 ----------
+async function manualRecharge(user, onDone) {
+  const { items: allProducts } = await api('GET', '/api/admin/products');
+  const webApps = appOptions((a) => a.kind === 'web');
+  const productOpts = allProducts.map((p) => ({
+    value: p.id,
+    label: `${p.appName} · ${p.name}（${money(p.priceCents)} · ${grantSummary(p)}${p.active ? '' : ' · 已下架'}）`
+  }));
+  if (!webApps.length && !productOpts.length) {
+    toast('请先在「应用」或「商品」里配置网站应用或商品', 'error');
+    return false;
+  }
+  const both = webApps.length > 0 && productOpts.length > 0;
+  let result;
+  const ok = await openForm({
+    title: '手动充值',
+    intro: user ? `给 ${user.email} 手动充值，不计入在线收款收入。` : '给已注册的用户手动充值，不计入在线收款收入。',
+    fields: [
+      !user && { name: 'email', label: '用户邮箱', type: 'email', required: true },
+      both && {
+        name: 'mode',
+        label: '充值方式',
+        type: 'select',
+        value: 'points',
+        options: [{ value: 'points', label: '直接充点数' }, { value: 'product', label: '按商品充值（生成手动订单）' }]
+      },
+      webApps.length > 0 && { name: 'appId', label: '应用', type: 'select', options: webApps, when: (v) => !both || v.mode === 'points' },
+      webApps.length > 0 && { name: 'points', label: '充值点数', type: 'number', min: 1, step: 1, required: true, when: (v) => !both || v.mode === 'points' },
+      productOpts.length > 0 && { name: 'productId', label: '商品', type: 'select', options: productOpts, when: (v) => !both || v.mode === 'product' },
+      { name: 'note', label: '备注（可不填）', placeholder: '例如：微信转账 100 元' }
+    ].filter(Boolean),
+    submitText: '确认充值',
+    onSubmit: async (v) => {
+      const body = v.productId !== undefined
+        ? { email: v.email, productId: Number(v.productId), note: v.note }
+        : { email: v.email, appId: v.appId, points: Number(v.points), note: v.note };
+      result = user
+        ? await api('POST', `/api/admin/users/${user.id}/recharge`, body)
+        : await api('POST', '/api/admin/recharge', body);
+    }
+  });
+  if (!ok) return false;
+  toast(result.kind === 'points'
+    ? `已充值：${result.user.email} ${result.appName} +${result.points}（当前余额 ${result.balance}）`
+    : `已发放：${result.user.email}「${result.order.name}」`);
+  await onDone?.();
+  return true;
+}
+
+async function adminRedeem(user, onDone) {
+  let result;
+  const ok = await openForm({
+    title: '使用兑换码',
+    intro: user ? `替 ${user.email} 使用兑换码，点数或授权会直接发放到该账号。` : '替指定用户使用兑换码，点数或授权会直接发放到该账号。',
+    fields: [
+      !user && { name: 'email', label: '用户邮箱', type: 'email', required: true },
+      { name: 'code', label: '兑换码', placeholder: 'XXXX-XXXX-XXXX-XXXX', required: true }
+    ].filter(Boolean),
+    submitText: '确认兑换',
+    onSubmit: async (v) => {
+      result = user
+        ? await api('POST', `/api/admin/users/${user.id}/redeem`, v)
+        : await api('POST', '/api/admin/redeem/use', v);
+    }
+  });
+  if (!ok) return false;
+  toast(result.kind === 'points'
+    ? `兑换成功：${result.user.email} ${result.appName} +${result.points} ${result.pointsName}（余额 ${result.balance}）`
+    : `兑换成功：${result.user.email} ${result.appName} ${result.plan}${result.expiresAt ? `（到期 ${dt(result.expiresAt, false)}）` : '（永久）'}`);
+  await onDone?.();
+  return true;
+}
+
 // ---------- 用户 ----------
 async function users() {
   const q = h('input', { type: 'search', placeholder: '搜邮箱或昵称', 'aria-label': '搜索用户' });
@@ -60,10 +133,15 @@ async function users() {
       h('td', {}, u.role === 'admin' ? pill(['管理员', 'stamp']) : '用户'),
       h('td', {}, u.status === 'active' ? pill(['正常', 'ok']) : pill(['已停用', 'bad'])),
       h('td', { class: 'num' }, dt(u.createdAt)), h('td', { class: 'num' }, dt(u.lastLoginAt)),
-      h('td', { class: 'actions' }, btn('详情', () => userDetail(u.id, load)))))));
+      h('td', { class: 'actions' },
+        btn('充值', () => manualRecharge(u, load)),
+        btn('详情', () => userDetail(u.id, load)))))));
   };
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(null, load); });
-  mount(main, title('用户'), h('div', { class: 'toolbar' }, q, btn('搜索', load)), list);
+  mount(main,
+    title('用户', btn('使用兑换码', () => adminRedeem(null, load)), btn('手动充值', () => manualRecharge(null, load), 'primary')),
+    h('div', { class: 'toolbar' }, q, btn('搜索', load)),
+    list);
   await load();
 }
 
@@ -84,6 +162,12 @@ async function userDetail(id, reload) {
       h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.appName), h('td', {}, LEDGER_TYPE[l.type] || l.type, l.note && h('div', { class: 'muted small' }, l.note)),
       h('td', { class: 'num' }, l.delta > 0 ? `+${l.delta}` : l.delta), h('td', { class: 'num' }, l.balanceAfter)))),
     h('div', { class: 'actions' },
+      btn('手动充值', async () => {
+        if (await manualRecharge(d.user, reload)) { dialog.close(); userDetail(id, reload); }
+      }),
+      btn('使用兑换码', async () => {
+        if (await adminRedeem(d.user, reload)) { dialog.close(); userDetail(id, reload); }
+      }),
       btn('调整余额', async () => {
         const ok = await openForm({
           title: '调整余额',
@@ -161,7 +245,7 @@ async function orders() {
   };
   [status, app].forEach((el) => el.addEventListener('change', () => run(null, load)));
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(null, load); });
-  mount(main, title('订单'), h('div', { class: 'toolbar' }, status, app, q, btn('搜索', load)), list);
+  mount(main, title('订单', btn('手动充值', () => manualRecharge(null, load), 'primary')), h('div', { class: 'toolbar' }, status, app, q, btn('搜索', load)), list);
   await load();
 }
 
@@ -248,7 +332,7 @@ async function redeem() {
     redeem();
   };
   mount(main,
-    title('兑换码', btn('生成兑换码', create, 'primary')),
+    title('兑换码', btn('使用兑换码', () => adminRedeem(null, redeem)), btn('生成兑换码', create, 'primary')),
     table(['生成时间', '批次', '应用', '内容', '已用 / 总数', '备注', ''], items.map((b) => h('tr', {},
       h('td', { class: 'num' }, dt(b.createdAt)), h('td', { class: 'mono small' }, b.batchNo), h('td', {}, b.appName),
       h('td', {}, grantSummary(b)), h('td', { class: 'num' }, `${b.used} / ${b.count}`, b.voided ? h('div', { class: 'muted small' }, `作废 ${b.voided}`) : null),

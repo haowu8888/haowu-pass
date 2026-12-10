@@ -249,7 +249,7 @@ td.actions .btn { margin-left: 4px; }
 .dialog::backdrop { background: rgb(10 20 24 / 45%); }
 .dialog form, .dialog { display: flex; flex-direction: column; gap: 14px; }
 .dialog:not([open]) { display: none; }
-.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
 .dialog .secret { font-family: var(--mono); font-size: 14px; }
 .checks { display: flex; flex-wrap: wrap; }
 

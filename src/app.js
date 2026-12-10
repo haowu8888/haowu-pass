@@ -298,6 +298,42 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
 
   // ---------- 后台 ----------
   const act = (ctx, action, target, detail = {}) => audit.log({ actorId: ctx.user.id, action, target, detail, ip: ctx.ip });
+  const resolveAdminUser = (ctx) => {
+    if (ctx.params.id) return appUser(ctx.params.id);
+    if (ctx.body.userId !== undefined && ctx.body.userId !== null && ctx.body.userId !== '') return appUser(ctx.body.userId);
+    const user = auth.findByEmail(ctx.body.email);
+    if (!user) throw notFound('没有这个邮箱的用户，请让对方先注册', 'USER_NOT_FOUND');
+    return user;
+  };
+  const adminRecharge = (ctx, user) => {
+    if (ctx.body.productId !== undefined && ctx.body.productId !== null && ctx.body.productId !== '') {
+      const o = orders.createManual({ userId: user.id, productId: ctx.body.productId, note: ctx.body.note });
+      act(ctx, 'admin.order.manual', o.order_no, { userId: user.id, email: user.email, productId: o.product_id, name: o.name, note: o.note });
+      return {
+        kind: o.kind,
+        order: orderOut(o),
+        appId: o.app_id,
+        appName: o.app_name,
+        points: o.points,
+        balance: o.kind === 'points' ? wallet.balance(user.id, o.app_id) : undefined,
+        user: publicUser(user)
+      };
+    }
+    const app = apps.get(String(ctx.body.appId || ''));
+    if (!app) throw badRequest('请选择应用');
+    if (app.kind !== 'web') throw badRequest('只有网站类应用可以充值点数');
+    const points = Number(ctx.body.points);
+    if (!Number.isSafeInteger(points) || points < 1 || points > 10_000_000) throw badRequest('充值点数应为正整数');
+    const note = String(ctx.body.note || '').trim().slice(0, 150);
+    const r = wallet.change({ userId: user.id, appId: app.id, delta: points, type: 'recharge', note: note ? `管理员充值：${note}` : '管理员手动充值' });
+    act(ctx, 'admin.wallet.recharge', user.id, { email: user.email, appId: app.id, points, note });
+    return { kind: 'points', appId: app.id, appName: app.name, pointsName: app.points_name, points, ...r, user: publicUser(user) };
+  };
+  const adminUseRedeem = (ctx, user) => {
+    const result = redeem.redeem({ userId: user.id, code: ctx.body.code, note: '管理员代兑换' });
+    act(ctx, 'admin.redeem.use', result.appId, { userId: user.id, email: user.email, ...result });
+    return { ...result, user: publicUser(user) };
+  };
 
   get('/api/admin/summary', () => admin.summary(), ADMIN);
 
@@ -327,6 +363,10 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     act(ctx, 'admin.wallet.adjust', userId, { appId: ctx.body.appId, delta, note });
     return r;
   }, ADMIN);
+  post('/api/admin/users/:id/recharge', (ctx) => adminRecharge(ctx, resolveAdminUser(ctx)), ADMIN);
+  post('/api/admin/recharge', (ctx) => adminRecharge(ctx, resolveAdminUser(ctx)), ADMIN);
+  post('/api/admin/users/:id/redeem', (ctx) => adminUseRedeem(ctx, resolveAdminUser(ctx)), ADMIN);
+  post('/api/admin/redeem/use', (ctx) => adminUseRedeem(ctx, resolveAdminUser(ctx)), ADMIN);
 
   get('/api/admin/orders', (ctx) => ({
     items: orders.listAll({ status: ctx.query.status || '', appId: ctx.query.app || '', q: ctx.query.q || '', before: ctx.query.before ? id(ctx.query.before) : null }).map(orderOut)

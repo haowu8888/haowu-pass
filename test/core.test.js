@@ -263,3 +263,90 @@ test('迁移老用户：原密码能登录、余额只转一次、迁移过的�
   assert.equal(ledger.data.balance, 10);
   assert.equal(ledger.data.items[0].note, '从寻境迁移余额');
 });
+
+test('后台：手动给用户充值（点数与商品）和代用兑换码', async (t) => {
+  const { s, admin } = await adminSetup(t);
+  await admin.post('/api/admin/apps', { id: 'write', name: '智写无忧' });
+  await admin.post('/api/admin/apps', { id: 'publisher', name: 'Publisher', kind: 'desktop', licensePrefix: 'PUB' });
+  const ptsProd = (await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '标准包', priceCents: 2990, points: 100 })).data.product;
+  const licProd = (await admin.post('/api/admin/products', { appId: 'publisher', kind: 'license', name: '年付', priceCents: 19900, plan: '专业版', durationDays: 365, maxDevices: 2 })).data.product;
+
+  const u = s.client();
+  const reg = await u.post('/api/auth/register', { email: 'vip@b.com', password: 'password123' });
+  const uid = reg.data.user.id;
+
+  // 普通用户不能调管理员充值/兑换接口
+  assert.equal((await u.post('/api/admin/recharge', { email: 'vip@b.com', appId: 'write', points: 10 })).status, 403);
+  assert.equal((await u.post('/api/admin/redeem/use', { email: 'vip@b.com', code: 'ABCD-EFGH-JKMN-PQRS' })).status, 403);
+
+  // 校验失败场景
+  assert.equal((await admin.post('/api/admin/recharge', { email: 'nobody@b.com', appId: 'write', points: 10 })).status, 404);
+  assert.equal((await admin.post(`/api/admin/users/${uid}/recharge`, { appId: 'write', points: 0 })).status, 400);
+  assert.equal((await admin.post(`/api/admin/users/${uid}/recharge`, { appId: 'write', points: -5 })).status, 400);
+  assert.equal((await admin.post(`/api/admin/users/${uid}/recharge`, { appId: 'publisher', points: 10 })).status, 400);
+
+  // 1. 直接充点数（按 ID 与按邮箱）
+  const r1 = await admin.post(`/api/admin/users/${uid}/recharge`, { appId: 'write', points: 50, note: '微信转账' });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.data.balance, 50);
+
+  const r2 = await admin.post('/api/admin/recharge', { email: 'VIP@b.com', appId: 'write', points: 20 });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.data.balance, 70);
+
+  // 2. 按商品手动充值（点数包 + 授权，记为 manual 订单且不计入在线收入）
+  const r3 = await admin.post(`/api/admin/users/${uid}/recharge`, { productId: ptsProd.id, note: '闲鱼转账' });
+  assert.equal(r3.status, 200);
+  assert.equal(r3.data.order.status, 'paid');
+  assert.equal(r3.data.order.channel, 'manual');
+  assert.equal(r3.data.balance, 170);
+
+  const r4 = await admin.post('/api/admin/recharge', { email: 'vip@b.com', productId: licProd.id });
+  assert.equal(r4.status, 200);
+  assert.equal(r4.data.order.status, 'paid');
+  assert.equal(r4.data.order.channel, 'manual');
+
+  const sum = await admin.get('/api/admin/summary');
+  assert.equal(sum.data.revenueAll.cents, 0, '手动充值不计入在线收款统计');
+
+  // 3. 管理员代用户使用兑换码（点数码 + 授权码）
+  const ptsBatch = (await admin.post('/api/admin/redeem/batches', { appId: 'write', kind: 'points', points: 30, count: 1 })).data;
+  const licBatch = (await admin.post('/api/admin/redeem/batches', { appId: 'publisher', kind: 'license', plan: '专业版', durationDays: 30, maxDevices: 3, count: 1 })).data;
+
+  assert.equal((await admin.post('/api/admin/redeem/use', { email: 'nobody@b.com', code: ptsBatch.codes[0] })).status, 404);
+  const d1 = await admin.post('/api/admin/redeem/use', { email: 'vip@b.com', code: ptsBatch.codes[0] });
+  assert.equal(d1.status, 200);
+  assert.equal(d1.data.kind, 'points');
+  assert.equal(d1.data.balance, 200);
+  assert.equal((await u.post('/api/redeem', { code: ptsBatch.codes[0] })).data.error.code, 'REDEEM_USED');
+
+  const d2 = await admin.post(`/api/admin/users/${uid}/redeem`, { code: licBatch.codes[0] });
+  assert.equal(d2.status, 200);
+  assert.equal(d2.data.kind, 'license');
+
+  const me = await u.get('/api/me');
+  assert.equal(me.data.wallets.find((w) => w.appId === 'write').balance, 200);
+  assert.equal(me.data.licenses.length, 1);
+  assert.equal(me.data.licenses[0].maxDevices, 3);
+
+  const ledger = (await u.get('/api/me/ledger')).data.items;
+  assert.equal(ledger[0].type, 'redeem');
+  assert.equal(ledger[0].note, '管理员代兑换');
+  assert.equal(ledger[1].type, 'recharge');
+  assert.equal(ledger[2].type, 'recharge');
+  assert.equal(ledger[2].note, '管理员手动充值');
+  assert.equal(ledger[3].type, 'recharge');
+  assert.equal(ledger[3].note, '管理员充值：微信转账');
+
+  const auditActions = (await admin.get('/api/admin/audit')).data.items.slice(0, 8).map((a) => a.action);
+  assert.deepEqual(auditActions, [
+    'admin.redeem.use',
+    'admin.redeem.use',
+    'admin.redeem.create',
+    'admin.redeem.create',
+    'admin.order.manual',
+    'admin.order.manual',
+    'admin.wallet.recharge',
+    'admin.wallet.recharge'
+  ]);
+});

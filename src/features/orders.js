@@ -145,6 +145,25 @@ export function createOrders({ db, products, wallet, licenses, epay, now, logger
       return get(o.id);
     },
 
+    /** 管理员手动给用户充值商品：直接生成已付款的手动订单并到账 */
+    createManual({ userId, productId, note = '' }) {
+      const p = products.get(Number(productId));
+      if (!p) throw notFound('商品不存在', 'PRODUCT_NOT_FOUND');
+      const no = orderNo();
+      const cleanNote = String(note || '').trim().slice(0, 200) || '管理员手动充值';
+      return tx(db, () => {
+        const r = db.prepare(`
+          INSERT INTO orders (order_no, user_id, product_id, app_id, kind, name, amount_cents, points, plan, duration_days,
+            max_devices, channel, pay_method, status, note, expires_at, paid_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', '', 'pending', ?, ?, NULL, ?)
+        `).run(no, userId, p.id, p.app_id, p.kind, `${p.app_name} · ${p.name}`, p.price_cents, p.points, p.plan,
+          p.duration_days, p.max_devices, cleanNote, iso(ORDER_TTL_MS), iso());
+        const orderId = Number(r.lastInsertRowid);
+        fulfil(orderId, { channel: 'manual', note: cleanNote });
+        return get(orderId);
+      });
+    },
+
     cancel(orderId) {
       const r = db.prepare("UPDATE orders SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(orderId);
       if (r.changes !== 1) throw conflict('只有待付款的订单能取消');

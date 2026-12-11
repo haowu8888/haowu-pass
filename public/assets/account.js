@@ -134,7 +134,6 @@ function shopSection() {
     !pay.enabled && h('p', { class: 'notice' },
       '在线支付暂未开通，请购买兑换码后在下方兑换。',
       config.shop.buyUrl && h('a', { href: config.shop.buyUrl, target: '_blank', rel: 'noopener' }, ' 去购买兑换码 →')),
-    config.shop.notice && h('p', { class: 'notice' }, config.shop.notice),
     [...byApp.values()].map((group) => h('div', { class: 'section' },
       h('span', { class: 'app-label' }, group.name),
       h('div', { class: 'grid' }, group.items.map((p) => h('div', { class: 'card product' },
@@ -224,6 +223,7 @@ function redeemSection() {
   return h('section', { class: 'section', id: 'redeem' },
     h('div', { class: 'section-head' }, h('h2', {}, '兑换码'),
       state.config.shop.buyUrl && h('a', { href: state.config.shop.buyUrl, target: '_blank', rel: 'noopener' }, '去购买兑换码 →')),
+    state.config.shop.notice && h('p', { class: 'notice' }, state.config.shop.notice),
     h('form', {
       class: 'card inline-form',
       onsubmit: (e) => {

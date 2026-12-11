@@ -222,7 +222,8 @@ function redeemSection() {
   const input = h('input', { id: 'redeem-code', placeholder: 'XXXX-XXXX-XXXX-XXXX', autocomplete: 'off', class: 'mono', 'aria-label': '兑换码' });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, '兑换');
   return h('section', { class: 'section', id: 'redeem' },
-    h('div', { class: 'section-head' }, h('h2', {}, '兑换码')),
+    h('div', { class: 'section-head' }, h('h2', {}, '兑换码'),
+      state.config.shop.buyUrl && h('a', { href: state.config.shop.buyUrl, target: '_blank', rel: 'noopener' }, '去购买兑换码 →')),
     h('form', {
       class: 'card inline-form',
       onsubmit: (e) => {

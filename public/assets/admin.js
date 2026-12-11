@@ -555,7 +555,7 @@ async function settings() {
     const ok = await openForm({
       title: '兑换码购买',
       fields: [
-        { name: 'buyUrl', label: '购买链接', value: s.shop.buyUrl, placeholder: 'https://m.tb.cn/...', hint: '没开在线支付时，账号中心显示这个链接' },
+        { name: 'buyUrl', label: '购买链接', value: s.shop.buyUrl, placeholder: 'https://m.tb.cn/...', hint: '账号中心「兑换码」栏显示「去购买兑换码」链接' },
         { name: 'notice', label: '购买页提示', type: 'textarea', rows: 3, value: s.shop.notice, placeholder: '例如：付款后 1 分钟内到账，有问题加微信 xxx' }
       ],
       onSubmit: (v) => api('PUT', '/api/admin/settings/shop', v)

@@ -639,6 +639,11 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     act(ctx, 'admin.promo.update', p.code, p);
     return { promo: p };
   }, ADMIN);
+  del('/api/admin/promos', (ctx) => {
+    const n = growth.deleteAllPromos();
+    act(ctx, 'admin.promo.delete_all', '', { count: n });
+    return { ok: true, deleted: n };
+  }, ADMIN);
   del('/api/admin/promos/:id', (ctx) => {
     const p = growth.deletePromo(id(ctx.params.id));
     act(ctx, 'admin.promo.delete', p.code);

@@ -77,9 +77,31 @@ function walletsSection() {
     h('div', { class: 'grid' }, wallets.map((w) => h('div', { class: 'card stub' },
       h('span', { class: 'app-label' }, w.appName),
       h('span', { class: 'amount' }, w.balance, h('span', { class: 'unit' }, w.pointsName)),
+      w.intro && h('p', { class: 'app-intro' }, w.intro),
       h('div', { class: 'row' },
+        useLink(w, 'btn small primary'),
         h('button', { class: 'btn small', type: 'button', onclick: () => showLedger(w) }, '明细'),
         hasProducts(w.appId, 'points') && h('a', { class: 'btn small', href: '#shop' }, '充值'))))));
+}
+
+// 点数在各自的网站里用，账号中心只管余额：给每个应用一个「去使用」
+function useLink(w, cls) {
+  return w.siteUrl && h('a', { class: cls, href: w.siteUrl, target: '_blank', rel: 'noopener' }, `去${w.appName}使用 →`);
+}
+
+/** 兑换、领口令之后告诉用户点数能拿去哪用 */
+function showWhereToUse(title, message, wallets) {
+  const dialog = h('dialog', { class: 'dialog' },
+    h('h2', {}, title),
+    h('p', {}, message),
+    wallets.map((w) => h('div', { class: 'use-row' },
+      h('div', {}, h('strong', {}, w.appName), h('span', { class: 'muted small' }, ` 余额 ${w.balance} ${w.pointsName}`),
+        w.intro && h('div', { class: 'muted small' }, w.intro)),
+      useLink(w, 'btn small primary'))),
+    h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, '知道了')));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 const hasProducts = (appId, kind) => state.products.some((p) => p.appId === appId && p.kind === kind);
@@ -212,10 +234,17 @@ function redeemSection() {
           const r = await api('POST', '/api/redeem', { code: input.value });
           input.value = '';
           const what = r.promo ? '领取成功' : '兑换成功';
-          if (r.kind === 'points') toast(`${what}：${r.appName} +${r.points} ${r.pointsName}`);
-          else if (r.kind === 'membership') toast(`${what}：通用会员「${r.plan}」+${r.days} 天，到期 ${dt(r.expiresAt, false)}`);
-          else toast(`${what}：${r.appName} ${r.plan}${r.expiresAt ? `，到期 ${dt(r.expiresAt, false)}` : '（永久）'}`);
           await refresh();
+          const usable = state.me.wallets.filter((w) => w.siteUrl);
+          if (r.kind === 'points') {
+            const w = usable.filter((x) => x.appId === r.appId);
+            if (w.length) showWhereToUse(what, `${r.appName} +${r.points} ${r.pointsName}，已经到账。登录${r.appName}（用这个通行证账号）就能用。`, w);
+            else toast(`${what}：${r.appName} +${r.points} ${r.pointsName}`);
+          } else if (r.kind === 'membership') {
+            const msg = `通用会员「${r.plan}」+${r.days} 天，到期 ${dt(r.expiresAt, false)}。会员点数已发到下面这些网站，用这个通行证账号登录就能用。`;
+            if (usable.length) showWhereToUse(what, msg, usable);
+            else toast(`${what}：通用会员「${r.plan}」+${r.days} 天，到期 ${dt(r.expiresAt, false)}`);
+          } else toast(`${what}：${r.appName} ${r.plan}${r.expiresAt ? `，到期 ${dt(r.expiresAt, false)}` : '（永久）'}`);
         });
       }
     }, input, submit));

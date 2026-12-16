@@ -307,6 +307,14 @@ const MIGRATIONS = [
   );
   CREATE INDEX promo_claims_time ON promo_claims(created_at);
 
+  `,
+  `
+  -- 账号中心「去使用」：网站地址（空则用第一个回调地址的域名）和一句话介绍
+  ALTER TABLE apps ADD COLUMN site_url TEXT NOT NULL DEFAULT '';
+  ALTER TABLE apps ADD COLUMN intro TEXT NOT NULL DEFAULT '';
+  UPDATE apps SET intro = 'AI 改写与润色：学术降重、商务润色、通俗改写，粘贴原文选好模式就能改，按次扣点。' WHERE id = 'zhiwrite';
+  UPDATE apps SET intro = '一句话出图的 AI 画室，也能上传参考图改图，按张扣点。' WHERE id = 'image';
+  UPDATE apps SET intro = '输入城市和天数，AI 生成多日行程，带真实路线、天气、住宿建议，能出分享长图。' WHERE id = 'xunjing';
   `
 ];
 

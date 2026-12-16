@@ -5,6 +5,16 @@ const APP_ID = /^[a-z][a-z0-9-]{1,31}$/;
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const BUILTIN_APP = 'member';
 
+/** 「去使用」的地址：后台填的网站地址，没填就用第一个回调地址的域名 */
+export function appSiteUrl(a) {
+  if (a.site_url) return a.site_url;
+  try {
+    return new URL(JSON.parse(a.redirect_uris || '[]')[0]).origin;
+  } catch {
+    return '';
+  }
+}
+
 export function publicApp(a) {
   return a && {
     id: a.id,
@@ -16,6 +26,8 @@ export function publicApp(a) {
     licensePrefix: a.license_prefix,
     trialDays: a.trial_days,
     offlineDays: a.offline_days,
+    siteUrl: a.site_url || '',
+    intro: a.intro || '',
     active: Boolean(a.active),
     // 内置应用（通用会员订单挂在它下面），后台不能编辑
     builtin: a.id === BUILTIN_APP,
@@ -44,6 +56,16 @@ function cleanInput(input, old = {}) {
     if (!Number.isInteger(n) || n < min || n > max) throw badRequest(`${label}应为 ${min}-${max} 的整数`);
     return n;
   };
+  const siteUrl = String(input.siteUrl ?? old.site_url ?? '').trim();
+  if (siteUrl) {
+    let url;
+    try {
+      url = new URL(siteUrl);
+    } catch {
+      throw badRequest(`网站地址不对：${siteUrl}`);
+    }
+    if (!['http:', 'https:'].includes(url.protocol)) throw badRequest(`网站地址不对：${siteUrl}`);
+  }
   const prefix = String(input.licensePrefix ?? old.license_prefix ?? '').trim().toUpperCase();
   if (prefix && !/^[A-Z0-9]{2,6}$/.test(prefix)) throw badRequest('授权码前缀应为 2-6 位大写字母或数字');
   return {
@@ -55,6 +77,8 @@ function cleanInput(input, old = {}) {
     licensePrefix: prefix,
     trialDays: int(input.trialDays, old.trial_days ?? 0, 0, 90, '试用天数'),
     offlineDays: int(input.offlineDays, old.offline_days ?? 14, 1, 90, '离线可用天数'),
+    siteUrl: siteUrl.slice(0, 200),
+    intro: String(input.intro ?? old.intro ?? '').trim().slice(0, 120),
     active: input.active === undefined ? (old.active ?? 1) : (input.active ? 1 : 0)
   };
 }
@@ -80,10 +104,10 @@ export function createApps({ db, now }) {
       const secret = randomToken(24);
       db.prepare(`
         INSERT INTO apps (id, name, kind, secret_hash, redirect_uris, points_name, welcome_points, license_prefix,
-          trial_days, offline_days, active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          trial_days, offline_days, site_url, intro, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, v.name, v.kind, sha256(secret), v.redirectUris, v.pointsName, v.welcomePoints,
-        v.licensePrefix || id.slice(0, 3).toUpperCase(), v.trialDays, v.offlineDays, v.active, iso(), iso());
+        v.licensePrefix || id.slice(0, 3).toUpperCase(), v.trialDays, v.offlineDays, v.siteUrl, v.intro, v.active, iso(), iso());
       return { app: get(id), secret };
     },
 
@@ -94,9 +118,9 @@ export function createApps({ db, now }) {
       const v = cleanInput(input, old);
       db.prepare(`
         UPDATE apps SET name = ?, kind = ?, redirect_uris = ?, points_name = ?, welcome_points = ?, license_prefix = ?,
-          trial_days = ?, offline_days = ?, active = ?, updated_at = ? WHERE id = ?
+          trial_days = ?, offline_days = ?, site_url = ?, intro = ?, active = ?, updated_at = ? WHERE id = ?
       `).run(v.name, v.kind, v.redirectUris, v.pointsName, v.welcomePoints, v.licensePrefix || old.license_prefix,
-        v.trialDays, v.offlineDays, v.active, iso(), id);
+        v.trialDays, v.offlineDays, v.siteUrl, v.intro, v.active, iso(), id);
       return get(id);
     },
 

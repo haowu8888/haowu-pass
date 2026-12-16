@@ -36,10 +36,11 @@ export function createAdminQueries({ db, now, wallet, licenses }) {
     listUsers({ q = '', limit = 50, before = null }) {
       const where = [];
       const args = [];
-      if (q) { where.push('(email LIKE ? OR display_name LIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
+      if (q) { where.push('(email LIKE ? OR display_name LIKE ? OR signup_source = ?)'); args.push(`%${q}%`, `%${q}%`, q.toLowerCase()); }
       if (before) { where.push('id < ?'); args.push(before); }
       return db.prepare(`SELECT * FROM users ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`)
-        .all(...args, Math.min(limit, 200)).map(publicUser);
+        .all(...args, Math.min(limit, 200))
+        .map((u) => ({ ...publicUser(u), signupSource: u.signup_source || '', referred: Boolean(u.referred_by) }));
     },
 
     userDetail(userId) {

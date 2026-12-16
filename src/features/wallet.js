@@ -1,5 +1,6 @@
 import { tx } from '../db/connection.js';
 import { badRequest, conflict, notFound, paymentRequired } from '../shared/errors.js';
+import { appSiteUrl } from './apps.js';
 
 const TYPES = new Set(['welcome', 'grant', 'recharge', 'redeem', 'consume', 'refund', 'adjust']);
 
@@ -72,12 +73,13 @@ export function createWallet({ db, now }) {
 
     listWallets(userId) {
       return db.prepare(`
-        SELECT a.id AS appId, a.name AS appName, a.points_name AS pointsName, COALESCE(w.balance, 0) AS balance
+        SELECT a.id AS appId, a.name AS appName, a.points_name AS pointsName, COALESCE(w.balance, 0) AS balance,
+          a.site_url, a.redirect_uris, a.intro
         FROM apps a LEFT JOIN wallets w ON w.app_id = a.id AND w.user_id = ?
         WHERE a.kind = 'web' AND a.active = 1 AND (w.user_id IS NOT NULL OR EXISTS (
           SELECT 1 FROM products p WHERE p.app_id = a.id AND p.kind = 'points' AND p.active = 1))
         ORDER BY a.created_at
-      `).all(userId);
+      `).all(userId).map(({ site_url, redirect_uris, intro, ...w }) => ({ ...w, siteUrl: appSiteUrl({ site_url, redirect_uris }), intro }));
     },
 
     listLedger({ userId, appId = null, limit = 50, before = null }) {

@@ -225,13 +225,26 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
       return getPromo(id);
     },
 
-    /** 有人领过的口令不能删（删了能重建同名口令再领一次，渠道统计也会少），只能停用 */
+    /**
+     * 删口令连同领取记录一起删：已发的点数、会员天数不收回，用户的来源渠道不变，
+     * 但渠道统计里的「口令领取」会少掉；之后再建同名口令，领过的人能再领一次
+     */
     deletePromo(id) {
       const p = getPromo(id);
       if (!p) throw notFound('口令不存在');
-      if (p.uses > 0) throw conflict('已经有人领过这个口令，只能停用', 'PROMO_IN_USE');
-      db.prepare('DELETE FROM promos WHERE id = ?').run(id);
+      tx(db, () => {
+        db.prepare('DELETE FROM promo_claims WHERE promo_id = ?').run(id);
+        db.prepare('DELETE FROM promos WHERE id = ?').run(id);
+      });
       return p;
+    },
+
+    /** 一键删除全部口令（同上，领取记录一起删），返回删了几个 */
+    deleteAllPromos() {
+      return tx(db, () => {
+        db.prepare('DELETE FROM promo_claims').run();
+        return db.prepare('DELETE FROM promos').run().changes;
+      });
     },
 
     /** 运维接口：按口令忽略大小写去重，已存在原样返回，不存在按默认奖励建 */

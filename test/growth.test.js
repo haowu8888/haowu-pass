@@ -296,15 +296,49 @@ test('渠道来源和引流口令：/go 防开放重定向、口令每人一次�
   const later = Object.fromEntries((await admin.get('/api/admin/channels')).data.items.map((c) => [c.channel, c]));
   assert.deepEqual([later.xhs.signups7, later.xhs.signups30, later.xhs.revenue7Cents, later.xhs.revenue30Cents], [0, 1, 0, 2900]);
 
-  // 有人领过的口令不能删，只能停用
+  // 停用的口令领不了
   const promos = (await admin.get('/api/admin/promos')).data.items;
   const used = promos.find((p) => p.code === 'AI周报');
-  assert.equal((await admin.del(`/api/admin/promos/${used.id}`)).data.error.code, 'PROMO_IN_USE');
   const off = await admin.put(`/api/admin/promos/${used.id}`, { active: false, maxUses: 10 });
   assert.equal(off.data.promo.active, false);
   assert.equal((await u3.post('/api/redeem', { code: 'AI周报' })).data.error.code, 'PROMO_INACTIVE');
+
+  // 领过的也能删：领取记录一起删，已发的不收回，用户来源渠道不变
+  const balanceBefore = (await u3.get('/api/me')).data.wallets.find((w) => w.appId === 'write')?.balance;
+  assert.equal((await admin.del(`/api/admin/promos/${used.id}`)).status, 200);
+  assert.equal((await u3.get('/api/me')).data.wallets.find((w) => w.appId === 'write')?.balance, balanceBefore);
   const fresh = await admin.post('/api/admin/promos', { code: 'TEMP', rewardKind: 'points', appId: 'write', points: 1 });
   assert.equal((await admin.del(`/api/admin/promos/${fresh.data.promo.id}`)).status, 200);
+
+  // 一键删除全部
+  const left = (await admin.get('/api/admin/promos')).data.items.length;
+  assert.ok(left > 0);
+  const all = await admin.del('/api/admin/promos');
+  assert.equal(all.data.deleted, left);
+  assert.equal((await admin.get('/api/admin/promos')).data.items.length, 0);
+  assert.equal((await admin.get('/api/admin/channels')).data.items.find((c) => c.channel === 'dy').signups30, 2, '删口令不改用户的来源渠道');
+
+  // 后台用户列表带注册渠道，能按渠道搜
+  const byCh = (await admin.get('/api/admin/users?q=dy')).data.items;
+  assert.ok(byCh.length >= 1 && byCh.every((u) => u.signupSource === 'dy'));
+});
+
+test('账号中心余额带网站地址和介绍', async (t) => {
+  const s = await startTestServer();
+  t.after(() => s.close());
+  const admin = s.client();
+  await admin.post('/api/auth/register', { email: 'boss@example.com', password: 'password123' });
+  const app = await admin.post('/api/admin/apps', { id: 'demo', name: '演示站', kind: 'web', redirectUris: ['https://demo.example.com/auth/callback'], intro: '演示用' });
+  assert.equal(app.status, 200);
+  await admin.post('/api/admin/products', { appId: 'demo', kind: 'points', name: '10 点', priceCents: 100, points: 10 });
+  const u = s.client();
+  await u.post('/api/auth/register', { email: 'site@example.com', password: 'password123' });
+  let w = (await u.get('/api/me')).data.wallets.find((x) => x.appId === 'demo');
+  assert.deepEqual([w.siteUrl, w.intro], ['https://demo.example.com', '演示用'], '没填网站地址用回调地址的域名');
+  await admin.put('/api/admin/apps/demo', { siteUrl: 'https://demo.example.com/start' });
+  w = (await u.get('/api/me')).data.wallets.find((x) => x.appId === 'demo');
+  assert.equal(w.siteUrl, 'https://demo.example.com/start');
+  assert.equal((await admin.put('/api/admin/apps/demo', { siteUrl: 'javascript:alert(1)' })).status, 400);
 });
 
 test('运维令牌：鉴权、summary 口径、口令幂等建码', async (t) => {

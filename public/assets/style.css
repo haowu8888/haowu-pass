@@ -150,6 +150,10 @@ p { margin: 0; }
 .product { display: flex; flex-direction: column; gap: 8px; }
 .product .price { font-size: 22px; font-weight: 700; color: var(--stamp); font-variant-numeric: tabular-nums; }
 .product .desc { color: var(--muted); font-size: 13px; flex: 1; }
+.app-intro { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 2px 0 4px; }
+.stub .row { flex-wrap: wrap; }
+.use-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line, rgba(0,0,0,.08)); }
+.use-row > div { min-width: 0; }
 .app-label { font-size: 12px; letter-spacing: .08em; color: var(--muted); }
 
 .license { display: flex; flex-direction: column; gap: 10px; }

@@ -128,12 +128,13 @@ async function adminRedeem(user, onDone) {
 
 // ---------- 用户 ----------
 async function users() {
-  const q = h('input', { type: 'search', placeholder: '搜邮箱或昵称', 'aria-label': '搜索用户' });
+  const q = h('input', { type: 'search', placeholder: '搜邮箱、昵称或渠道', 'aria-label': '搜索用户' });
   const list = h('div');
   const load = async () => {
     const { items } = await api('GET', `/api/admin/users?q=${encodeURIComponent(q.value.trim())}`);
-    mount(list, table(['邮箱', '昵称', '角色', '状态', '注册', '最近登录', ''], items.map((u) => h('tr', {},
+    mount(list, table(['邮箱', '昵称', '注册渠道', '角色', '状态', '注册', '最近登录', ''], items.map((u) => h('tr', {},
       h('td', {}, u.email), h('td', {}, u.displayName || '—'),
+      h('td', {}, u.signupSource ? h('span', { class: 'mono' }, u.signupSource) : h('span', { class: 'muted' }, u.referred ? '好友邀请' : '直接访问')),
       h('td', {}, u.role === 'admin' ? pill(['管理员', 'stamp']) : '用户'),
       h('td', {}, u.status === 'active' ? pill(['正常', 'ok']) : pill(['已停用', 'bad'])),
       h('td', { class: 'num' }, dt(u.createdAt)), h('td', { class: 'num' }, dt(u.lastLoginAt)),
@@ -490,6 +491,8 @@ async function apps() {
         { name: 'name', label: '名称', value: a?.name, placeholder: '智写无忧' },
         { name: 'kind', label: '类型', type: 'select', value: a?.kind || 'web', options: [{ value: 'web', label: '网站（单点登录 + 余额）' }, { value: 'desktop', label: '桌面软件（授权码）' }] },
         { name: 'redirectUris', label: '登录回调地址', type: 'textarea', rows: 2, value: (a?.redirectUris || []).join('\n'), hint: '网站用；每行一个，完全一致才放行', placeholder: 'https://write.haowu.fun/auth/callback' },
+        { name: 'siteUrl', label: '网站地址', value: a?.siteUrl, placeholder: 'https://write.haowu.fun', hint: '账号中心「去使用」跳这里；留空用第一个回调地址的域名' },
+        { name: 'intro', label: '一句话介绍', type: 'textarea', rows: 2, value: a?.intro, placeholder: 'AI 改写与润色，粘贴原文选好模式就能改，按次扣点。', hint: '显示在账号中心余额卡片上，告诉用户点数拿去干什么；120 字以内' },
         { name: 'pointsName', label: '余额单位', value: a?.pointsName || '积分' },
         { name: 'welcomePoints', label: '新用户赠送', type: 'number', value: a?.welcomePoints ?? 0, min: 0, step: 1, hint: '第一次从这个应用登录时发' },
         { name: 'licensePrefix', label: '授权码前缀', value: a?.licensePrefix, placeholder: 'PUB', hint: '桌面软件用，2-6 位大写字母' },
@@ -512,7 +515,8 @@ async function apps() {
       h('td', {}, a.name, h('div', { class: 'mono small muted' }, a.id), !a.active && !a.builtin && pill(['已停用', 'bad'])),
       h('td', {}, a.kind === 'web' ? '网站' : '桌面软件'),
       h('td', { class: 'small' }, a.kind === 'web'
-        ? [h('div', {}, `新用户赠送 ${a.welcomePoints} ${a.pointsName}`), a.redirectUris.map((u) => h('div', { class: 'mono muted' }, u))]
+        ? [h('div', {}, `新用户赠送 ${a.welcomePoints} ${a.pointsName}`), a.intro && h('div', { class: 'muted' }, a.intro),
+          a.siteUrl && h('div', { class: 'mono muted' }, `网站 ${a.siteUrl}`), a.redirectUris.map((u) => h('div', { class: 'mono muted' }, u))]
         : [h('div', {}, `授权码前缀 ${a.licensePrefix}`), h('div', { class: 'muted' }, `试用 ${a.trialDays} 天 · 离线可用 ${a.offlineDays} 天`)]),
       h('td', { class: 'actions' }, a.builtin ? h('span', { class: 'muted small' }, '内置，会员订单用') : [
         btn('编辑', () => edit(a)),
@@ -798,7 +802,19 @@ async function promos() {
     return pill(['启用', 'ok']);
   };
   mount(main,
-    title('引流口令', btn('新建口令', () => edit(null), 'primary')),
+    title('引流口令',
+      items.length > 0 && btn('全部删除', async () => {
+        const used = items.reduce((n, p) => n + p.uses, 0);
+        if (!await confirmAction({
+          title: `删除全部 ${items.length} 个口令？`,
+          message: `领取记录（共 ${used} 次）会一起删掉：已发的奖励不收回，渠道统计里的「口令领取」会清零；以后再建同名口令，领过的人能再领一次。Publisher 里点「在通行证创建这些口令」可以重新建。`,
+          confirmText: '全部删除', danger: true
+        })) return;
+        const r = await api('DELETE', '/api/admin/promos');
+        toast(`已删除 ${r.deleted} 个口令`);
+        promos();
+      }, 'danger'),
+      btn('新建口令', () => edit(null), 'primary')),
     h('p', { class: 'muted small' }, '在文章、视频、主页简介里放口令，用户在账号中心兑换框输入领取。配合 /go/<渠道>?to=/members 的链接可以按渠道看注册和收入（「渠道」页）。'),
     table(['口令', '渠道', '奖励', '已领 / 上限', '到期', '状态', ''], items.map((p) => h('tr', {},
       h('td', { class: 'mono' }, p.code, p.note && h('div', { class: 'muted small' }, p.note)),
@@ -808,8 +824,10 @@ async function promos() {
       h('td', {}, status(p)),
       h('td', { class: 'actions' },
         btn('编辑', () => edit(p)),
-        p.uses === 0 && btn('删除', async () => {
-          if (!await confirmAction({ title: `删除口令「${p.code}」？`, message: '还没人领过，可以删除。', confirmText: '删除', danger: true })) return;
+        btn('删除', async () => {
+          const message = p.uses === 0 ? '还没人领过。'
+            : `已有 ${p.uses} 人领过，领取记录会一起删掉：已发的奖励不收回，渠道统计里的「口令领取」会少掉；以后再建同名口令，领过的人能再领一次。`;
+          if (!await confirmAction({ title: `删除口令「${p.code}」？`, message, confirmText: '删除', danger: true })) return;
           await api('DELETE', `/api/admin/promos/${p.id}`);
           promos();
         }, 'danger')))), '还没有口令'),

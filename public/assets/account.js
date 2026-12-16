@@ -251,13 +251,21 @@ function redeemSection() {
 }
 
 // ---------- 邀请好友 ----------
+function inviteRule(r) {
+  const parts = [];
+  if (r.rewardPoints > 0) parts.push(`好友第一次在线付款后，你得 ${r.rewardPoints} ${r.pointsName}（${r.appName}）`);
+  if (r.inviteePoints > 0) parts.push(`好友注册就送 ${r.inviteePoints} ${r.pointsName}（${r.appName}）`);
+  return parts.length ? `好友用你的链接注册：${parts.join('；')}。每位好友奖励一次。` : '好友用你的链接注册后会记在你名下。';
+}
+
+const rewardedText = (inv) => inv.rewardedPoints.length
+  ? inv.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、')
+  : '';
+
 function inviteSection() {
   const inv = state.invite;
   if (!inv) return null;
-  const r = inv.reward;
-  const rule = r.rewardDays > 0
-    ? `好友用你的链接注册，第一次在线付款后，你得 ${r.rewardDays} 天「${r.planName}」会员${r.inviteeDays > 0 ? `；好友注册就送 ${r.inviteeDays} 天` : ''}。`
-    : '好友用你的链接注册后会记在你名下。';
+  const rule = inviteRule(inv.reward);
   return h('section', { class: 'section', id: 'invite' },
     h('div', { class: 'section-head' }, h('h2', {}, '邀请好友')),
     h('div', { class: 'card invite-card' },
@@ -267,7 +275,7 @@ function inviteSection() {
         h('button', { class: 'btn small primary', type: 'button', onclick: () => copy(inv.url) }, '复制链接')),
       h('dl', { class: 'kv' },
         h('dt', {}, '已邀请'), h('dd', {}, `${inv.invited} 人`),
-        h('dt', {}, '已获奖励'), h('dd', {}, inv.rewardedDays > 0 ? `${inv.rewardedCount} 次，共 ${inv.rewardedDays} 天会员` : '还没有'))));
+        h('dt', {}, '已获奖励'), h('dd', {}, inv.rewardedCount > 0 ? `${inv.rewardedCount} 次，共 ${rewardedText(inv)}` : '还没有'))));
 }
 
 function ordersSection() {

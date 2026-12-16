@@ -76,21 +76,29 @@ function renderPlans() {
     : '在线支付暂未开通，可以买兑换码';
 }
 
+function inviteRule(r) {
+  const parts = [];
+  if (r.rewardPoints > 0) parts.push(`好友第一次在线付款后，你得 ${r.rewardPoints} ${r.pointsName}（${r.appName}）`);
+  if (r.inviteePoints > 0) parts.push(`好友注册就送 ${r.inviteePoints} ${r.pointsName}（${r.appName}）`);
+  return parts.length ? `好友用你的链接注册：${parts.join('；')}。每位好友奖励一次。` : '好友用你的链接注册后会记在你名下。';
+}
+
+const rewardedText = (inv) => inv.rewardedPoints.length
+  ? inv.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、')
+  : '';
+
 function renderInvite() {
   const box = document.getElementById('invite-box');
   const inv = state.invite;
   if (!inv) return;
-  const r = inv.reward;
-  document.getElementById('invite-rule').textContent = r.rewardDays > 0
-    ? `好友用你的链接注册，第一次在线付款后，你得 ${r.rewardDays} 天「${r.planName}」会员${r.inviteeDays > 0 ? `，好友注册就送 ${r.inviteeDays} 天` : ''}。每位好友奖励一次。`
-    : '好友用你的链接注册，会记在你名下。';
+  document.getElementById('invite-rule').textContent = inviteRule(inv.reward);
   mount(box,
     h('div', { class: 'link' },
       h('input', { value: inv.url, readonly: true, 'aria-label': '我的邀请链接', onfocus: (e) => e.currentTarget.select() }),
       h('button', { class: 'btn primary', type: 'button', onclick: () => copy(inv.url) }, '复制')),
     h('div', { class: 'stats' },
       h('span', {}, h('strong', {}, inv.invited), '已邀请'),
-      h('span', {}, h('strong', {}, inv.rewardedDays), '获得会员天数')));
+      h('span', {}, h('strong', {}, inv.rewardedPoints.reduce((n, x) => n + x.points, 0)), '获得奖励点数')));
 }
 
 async function buy(button, p) {

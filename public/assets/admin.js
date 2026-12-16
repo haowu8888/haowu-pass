@@ -173,7 +173,7 @@ async function userDetail(id, reload) {
     h('dl', { class: 'kv small' },
       h('dt', {}, '来源渠道'), h('dd', {}, d.signupSource || '—'),
       h('dt', {}, '邀请人'), h('dd', {}, d.referrer || '—'),
-      h('dt', {}, '邀请了'), h('dd', {}, `${d.invite.invited} 人，奖励 ${d.invite.rewardedDays} 天`)),
+      h('dt', {}, '邀请了'), h('dd', {}, `${d.invite.invited} 人，奖励 ${d.invite.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、') || '—'}`)),
     h('h3', {}, '最近流水'),
     table(['时间', '应用', '类型', '变动', '余额'], d.ledger.map((l) => h('tr', {},
       h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.appName), h('td', {}, LEDGER_TYPE[l.type] || l.type, l.note && h('div', { class: 'muted small' }, l.note)),
@@ -703,17 +703,17 @@ async function members() {
     if (ok) members();
   };
   const r = g.referral;
-  const rewardPlan = items.find((p) => p.id === r.planId);
+  const unit = r.pointsName || '点';
   const editReferral = async () => {
     const ok = await openForm({
       title: '邀请返利',
-      intro: '被邀请人第一笔在线支付到账时，给邀请人加会员天数（同一个被邀请人只奖励一次，手动确认收款不算）。',
+      intro: '直接发某个网站的点数：被邀请人第一笔在线支付到账时发给邀请人（同一个被邀请人只奖励一次，手动确认收款不算）；也可以给被邀请人发注册奖励。',
       fields: [
-        { name: 'planId', label: '奖励给哪个套餐', type: 'select', value: r.planId ?? '', options: [{ value: '', label: '不奖励' }, ...items.map((p) => ({ value: p.id, label: p.name }))] },
-        { name: 'rewardDays', label: '邀请人奖励天数', type: 'number', value: r.rewardDays, min: 0, step: 1 },
-        { name: 'inviteeDays', label: '被邀请人注册奖励天数', type: 'number', value: r.inviteeDays, min: 0, step: 1, hint: '0 表示不送；送的天数也按天折算点数' }
+        { name: 'appId', label: '点数发到哪个应用', type: 'select', value: r.appId ?? '', options: [{ value: '', label: '不奖励' }, ...apps.filter((a) => a.active).map((a) => ({ value: a.id, label: `${a.name}（${a.pointsName}）` }))] },
+        { name: 'rewardPoints', label: '邀请人奖励点数', type: 'number', value: r.rewardPoints, min: 0, step: 1 },
+        { name: 'inviteePoints', label: '被邀请人注册奖励点数', type: 'number', value: r.inviteePoints, min: 0, step: 1, hint: '0 表示不送' }
       ],
-      onSubmit: (v) => api('PUT', '/api/admin/settings/referral', { planId: v.planId === '' ? null : Number(v.planId), rewardDays: Number(v.rewardDays || 0), inviteeDays: Number(v.inviteeDays || 0) })
+      onSubmit: (v) => api('PUT', '/api/admin/settings/referral', { appId: v.appId || null, rewardPoints: Number(v.rewardPoints || 0), inviteePoints: Number(v.inviteePoints || 0) })
     });
     if (ok) { toast('已保存'); members(); }
   };
@@ -730,9 +730,9 @@ async function members() {
     h('div', { class: 'card section' },
       h('h2', {}, '邀请返利'),
       h('dl', { class: 'kv' },
-        h('dt', {}, '奖励套餐'), h('dd', {}, rewardPlan ? rewardPlan.name : '不奖励'),
-        h('dt', {}, '邀请人'), h('dd', {}, rewardPlan && r.rewardDays ? `被邀请人第一笔在线支付后 +${r.rewardDays} 天` : '—'),
-        h('dt', {}, '被邀请人'), h('dd', {}, rewardPlan && r.inviteeDays ? `注册即送 ${r.inviteeDays} 天` : '—')),
+        h('dt', {}, '发到'), h('dd', {}, r.appId ? r.appName : '不奖励'),
+        h('dt', {}, '邀请人'), h('dd', {}, r.appId && r.rewardPoints ? `被邀请人第一笔在线支付后 +${r.rewardPoints} ${unit}` : '—'),
+        h('dt', {}, '被邀请人'), h('dd', {}, r.appId && r.inviteePoints ? `注册即送 ${r.inviteePoints} ${unit}` : '—')),
       h('div', { class: 'toolbar' }, btn('修改', editReferral, 'primary'))));
 }
 

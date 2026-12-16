@@ -176,20 +176,22 @@ test('会员：赠送天数按天折算点数，后台加减天数记审计，�
   assert.equal(listed.used, 1);
 });
 
-test('邀请返利：注册记邀请人、第一笔在线支付只奖励一次、手动确认收款不算、无效邀请码不记', async (t) => {
-  const { s, admin, pay, plan, user } = await setup(t);
-  const monthly = await plan({ grants: {} });
+test('邀请返利：注册记邀请人、发点数、第一笔在线支付只奖励一次、手动确认收款不算、无效邀请码不记', async (t) => {
+  const { s, admin, pay, user } = await setup(t);
   const prod = (await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '小包', priceCents: 990, points: 10 })).data.product;
-  assert.equal((await admin.put('/api/admin/settings/referral', { planId: '', rewardDays: 7 })).status, 400, '有天数要选套餐');
-  assert.equal((await admin.put('/api/admin/settings/referral', { planId: monthly.id, rewardDays: 7, inviteeDays: 3 })).status, 200);
+  const bal = (id) => s.db.prepare("SELECT COALESCE(SUM(delta), 0) AS n FROM ledger WHERE user_id = ? AND app_id = 'write' AND type = 'grant'").get(id).n;
+  assert.equal((await admin.put('/api/admin/settings/referral', { appId: '', rewardPoints: 50 })).status, 400, '有点数要选应用');
+  assert.equal((await admin.put('/api/admin/settings/referral', { appId: 'member', rewardPoints: 50 })).status, 400, '只能是网站应用');
+  assert.equal((await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 50, inviteePoints: 20 })).status, 200);
 
   const inviter = await user('inviter@b.com');
   const inv = (await inviter.get('/api/me/invite')).data;
   assert.match(inv.code, /^[2-9A-HJ-NP-Z]{8}$/);
   assert.equal(inv.url, `http://pass.test/login?mode=register&ref=${inv.code}`);
   assert.equal((await inviter.get('/api/me/invite')).data.code, inv.code, '邀请码不变');
+  assert.deepEqual(inv.reward, { appName: '智写无忧', pointsName: '点', rewardPoints: 50, inviteePoints: 20 });
 
-  // 访问邀请链接记 cookie，注册时归到邀请人，并发被邀请人奖励
+  // 访问邀请链接记 cookie，注册时归到邀请人，并给被邀请人发点数
   const friend = s.client();
   await friend.get(`/login?ref=${inv.code.toLowerCase()}`);
   assert.equal(friend.cookies.get('pass_ref'), inv.code);
@@ -197,38 +199,39 @@ test('邀请返利：注册记邀请人、第一笔在线支付只奖励一次�
   assert.equal(friend.cookies.has('pass_ref'), false, '注册后清掉');
   friend.id = reg.data.user.id;
   assert.equal(s.db.prepare('SELECT referred_by FROM users WHERE id = ?').get(friend.id).referred_by, inviter.id);
-  assert.equal((await friend.get('/api/me')).data.memberships[0].active, true, '被邀请人注册奖励 3 天');
+  assert.equal(bal(friend.id), 20, '被邀请人注册奖励 20 点');
+  assert.equal((await friend.get('/api/me')).data.memberships.length, 0, '不再发会员');
 
   // 手动确认收款不算在线支付
   const manual = await friend.post('/api/orders', { productId: prod.id, method: 'alipay' });
   await admin.post(`/api/admin/orders/${manual.data.order.id}/mark-paid`, {});
-  assert.equal((await inviter.get('/api/me')).data.memberships.length, 0);
+  assert.equal(bal(inviter.id), 0);
 
   await pay(friend, { productId: prod.id });
   await pay(friend, { productId: prod.id });
-  const mine = (await inviter.get('/api/me')).data.memberships;
-  assert.equal(mine.length, 1);
-  assert.equal(Date.parse(mine[0].expiresAt) - s.clock.t, 7 * DAY, '只奖励一次');
+  assert.equal(bal(inviter.id), 50, '只奖励一次');
+  assert.equal((await inviter.get('/api/me')).data.memberships.length, 0);
   const stats = (await inviter.get('/api/me/invite')).data;
-  assert.deepEqual([stats.invited, stats.rewardedCount, stats.rewardedDays], [1, 1, 7]);
-  assert.equal(stats.reward.planName, '月卡');
+  assert.deepEqual([stats.invited, stats.rewardedCount], [1, 1]);
+  assert.deepEqual(stats.rewardedPoints, [{ appId: 'write', appName: '智写无忧', pointsName: '点', points: 50 }]);
 
   // 无效邀请码不记；已登录用户访问自己的邀请链接不影响什么
   const other = s.client();
   await other.get('/members?ref=ZZZZZZZZ');
   const o = await other.post('/api/auth/register', { email: 'other@b.com', password: 'password123' });
   assert.equal(s.db.prepare('SELECT referred_by FROM users WHERE id = ?').get(o.data.user.id).referred_by, null);
+  assert.equal(bal(o.data.user.id), 0);
   await inviter.get(`/login?ref=${inv.code}`);
   assert.equal((await inviter.get('/api/me/invite')).data.invited, 1);
   // 被邀请人第一笔在线支付发生在没配奖励时，以后也不补
-  await admin.put('/api/admin/settings/referral', { planId: monthly.id, rewardDays: 0, inviteeDays: 0 });
+  await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 0, inviteePoints: 0 });
   const late = s.client();
   await late.get(`/login?ref=${inv.code}`);
   await late.post('/api/auth/register', { email: 'late@b.com', password: 'password123' });
   await pay(late, { productId: prod.id });
-  await admin.put('/api/admin/settings/referral', { planId: monthly.id, rewardDays: 7, inviteeDays: 0 });
+  await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 50, inviteePoints: 0 });
   await pay(late, { productId: prod.id });
-  assert.equal((await inviter.get('/api/me/invite')).data.rewardedDays, 7);
+  assert.equal(bal(inviter.id), 50);
 });
 
 test('渠道来源和引流口令：/go 防开放重定向、口令每人一次、次数上限、补渠道、渠道统计', async (t) => {

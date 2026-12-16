@@ -149,12 +149,11 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   get('/api/me/invite', (ctx) => {
     const code = growth.inviteCodeOf(ctx.user.id);
     const cfg = growth.referralSettings();
-    const plan = cfg.planId ? memberships.getPlan(cfg.planId) : null;
     return {
       code,
       url: inviteUrl(code),
       ...growth.inviteStats(ctx.user.id),
-      reward: { planName: plan?.name || null, rewardDays: plan ? cfg.rewardDays : 0, inviteeDays: plan ? cfg.inviteeDays : 0 }
+      reward: { appName: cfg.appName, pointsName: cfg.pointsName, rewardPoints: cfg.rewardPoints, inviteePoints: cfg.inviteePoints }
     };
   }, USER);
 

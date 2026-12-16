@@ -206,6 +206,107 @@ const MIGRATIONS = [
     ip TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
   );
+  `,
+  // v2：通用会员、邀请返利、渠道来源与引流口令
+  `
+  -- 通用会员套餐：一张会员覆盖多个网站应用。grants = 每 30 天给各应用发的点数 {"write":200}
+  CREATE TABLE member_plans (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price_cents INTEGER NOT NULL CHECK (price_cents > 0),
+    duration_days INTEGER NOT NULL CHECK (duration_days > 0),
+    grants TEXT NOT NULL DEFAULT '{}',
+    active INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  -- 用户 × 套餐 一行，续费延长 expires_at；next_grant_at 是下一期点数的发放时间，periods 是已发期数
+  CREATE TABLE memberships (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id INTEGER NOT NULL REFERENCES member_plans(id),
+    started_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    next_grant_at TEXT NOT NULL,
+    periods INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (user_id, plan_id)
+  );
+  CREATE INDEX memberships_due ON memberships(next_grant_at);
+
+  -- 会员天数的每一次变动（购买、兑换码、口令、邀请奖励、后台调整）
+  CREATE TABLE membership_logs (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id INTEGER NOT NULL REFERENCES member_plans(id),
+    days INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX membership_logs_user ON membership_logs(user_id, id);
+
+  -- 会员订单挂在这个内置应用下（orders.app_id 不能为空）；停用状态，不能登录、不能调接口
+  INSERT OR IGNORE INTO apps (id, name, kind, secret_hash, redirect_uris, active, created_at, updated_at)
+    VALUES ('member', '通用会员', 'web', '-', '[]', 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+  ALTER TABLE orders ADD COLUMN member_plan_id INTEGER REFERENCES member_plans(id);
+  ALTER TABLE orders ADD COLUMN snapshot TEXT NOT NULL DEFAULT '';
+
+  -- 会员兑换码：app_id = member、kind = license（旧约束），member_plan_id 有值就是会员码，duration_days 为天数
+  ALTER TABLE redeem_batches ADD COLUMN member_plan_id INTEGER REFERENCES member_plans(id);
+
+  ALTER TABLE users ADD COLUMN invite_code TEXT;
+  ALTER TABLE users ADD COLUMN referred_by INTEGER REFERENCES users(id);
+  ALTER TABLE users ADD COLUMN signup_source TEXT NOT NULL DEFAULT '';
+  CREATE UNIQUE INDEX users_invite_code ON users(invite_code) WHERE invite_code IS NOT NULL;
+  CREATE INDEX users_referred_by ON users(referred_by);
+  CREATE INDEX users_signup_source ON users(signup_source);
+
+  -- 邀请奖励：被邀请人第一笔在线支付到账时给邀请人发一次（invitee_id 主键保证只发一次）
+  CREATE TABLE referral_rewards (
+    invitee_id INTEGER PRIMARY KEY REFERENCES users(id),
+    referrer_id INTEGER NOT NULL REFERENCES users(id),
+    order_no TEXT NOT NULL,
+    plan_id INTEGER REFERENCES member_plans(id),
+    days INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX referral_rewards_referrer ON referral_rewards(referrer_id);
+
+  -- 引流口令：多人共用一个口令，每人只能领一次
+  CREATE TABLE promos (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL,
+    code_key TEXT NOT NULL UNIQUE,
+    channel TEXT NOT NULL DEFAULT '',
+    reward_kind TEXT NOT NULL CHECK (reward_kind IN ('points', 'member')),
+    app_id TEXT REFERENCES apps(id),
+    points INTEGER NOT NULL DEFAULT 0,
+    plan_id INTEGER REFERENCES member_plans(id),
+    days INTEGER NOT NULL DEFAULT 0,
+    max_uses INTEGER,
+    uses INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE promo_claims (
+    promo_id INTEGER NOT NULL REFERENCES promos(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (promo_id, user_id)
+  );
+  CREATE INDEX promo_claims_time ON promo_claims(created_at);
+
   `
 ];
 

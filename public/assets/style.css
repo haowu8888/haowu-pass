@@ -312,3 +312,11 @@ td.actions .btn { margin-left: 4px; }
 .qr-dialog { text-align: center; }
 .qr-wrap { display: flex; justify-content: center; padding: 8px 0; }
 .qr { width: 220px; height: 220px; border-radius: 10px; border: 1px solid var(--line); background: #fff; padding: 8px; }
+
+/* 账号中心：会员、邀请 */
+.member-cta { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border-color: var(--brand); background: linear-gradient(100deg, var(--brand-soft), var(--surface) 70%); }
+.member-cta p { margin-top: 2px; }
+.member-card { display: flex; flex-direction: column; gap: 10px; border-top: 3px solid var(--brand); }
+.invite-card { display: flex; flex-direction: column; gap: 12px; }
+.invite-card .key-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.invite-url { font-family: var(--mono); font-size: 13px; background: var(--sunken); border-radius: 6px; padding: 4px 10px; word-break: break-all; min-width: 0; }

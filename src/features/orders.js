@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { tx } from '../db/connection.js';
 import { badRequest, conflict, notFound, unavailable } from '../shared/errors.js';
+import { MEMBER_APP_ID } from './memberships.js';
 
 const ORDER_TTL_MS = 24 * 3600 * 1000;
 
@@ -16,6 +17,7 @@ export function publicOrder(o, nowIso) {
     points: o.points,
     plan: o.plan,
     durationDays: o.duration_days,
+    planId: o.member_plan_id ?? null,
     channel: o.channel,
     payMethod: o.pay_method,
     externalTradeNo: o.external_trade_no,
@@ -28,7 +30,7 @@ export function publicOrder(o, nowIso) {
   };
 }
 
-export function createOrders({ db, products, wallet, licenses, alipay, wxpay, now, logger = console }) {
+export function createOrders({ db, products, wallet, licenses, memberships, alipay, wxpay, now, onPaid = () => {}, logger = console }) {
   const iso = (ms = 0) => new Date(now().getTime() + ms).toISOString();
   const select = `SELECT o.*, a.name AS app_name, u.email AS user_email FROM orders o
     JOIN apps a ON a.id = o.app_id JOIN users u ON u.id = o.user_id`;
@@ -52,7 +54,26 @@ export function createOrders({ db, products, wallet, licenses, alipay, wxpay, no
     return `HP${stamp}${crypto.randomInt(100000, 999999)}`;
   };
 
-  /** 到账：点数进钱包、授权发放或续期。只会执行一次（status 从 pending 改成 paid 的那一次） */
+  /** 下单要买的东西：商品（点数包 / 授权）或会员套餐，都存成快照 */
+  function itemFor({ productId, planId }) {
+    if (planId !== undefined && planId !== null && planId !== '') {
+      const plan = memberships.getPlan(Number(planId));
+      if (!plan || !plan.active) throw badRequest('套餐已下架或价格有变，请刷新后重新选择', 'PLAN_NOT_FOUND');
+      return {
+        productId: null, planId: plan.id, appId: MEMBER_APP_ID, kind: 'membership', name: `通用会员 · ${plan.name}`, priceCents: plan.price_cents,
+        points: 0, plan: plan.name, durationDays: plan.duration_days, maxDevices: 1,
+        snapshot: JSON.stringify({ planId: plan.id, name: plan.name, days: plan.duration_days, grants: JSON.parse(plan.grants || '{}') })
+      };
+    }
+    const p = products.get(Number(productId));
+    if (!p || !p.active) throw badRequest('商品已下架或价格有变，请刷新后重新选择', 'PRODUCT_NOT_FOUND');
+    return {
+      productId: p.id, planId: null, appId: p.app_id, kind: p.kind, name: `${p.app_name} · ${p.name}`, priceCents: p.price_cents,
+      points: p.points, plan: p.plan, durationDays: p.duration_days, maxDevices: p.max_devices, snapshot: ''
+    };
+  }
+
+  /** 到账：点数进钱包、授权发放或续期、会员开通或续期。只会执行一次（status 从 pending 改成 paid 的那一次） */
   function fulfil(orderId, { channel, method = '', tradeNo = '', note = '' }) {
     return tx(db, () => {
       const r = db.prepare(`
@@ -64,9 +85,12 @@ export function createOrders({ db, products, wallet, licenses, alipay, wxpay, no
       const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
       if (o.kind === 'points') {
         wallet.change({ userId: o.user_id, appId: o.app_id, delta: o.points, type: 'recharge', idemKey: `order:${o.order_no}`, ref: o.order_no, note: o.name });
+      } else if (o.kind === 'membership') {
+        memberships.extend({ userId: o.user_id, planId: o.member_plan_id, days: o.duration_days, source: `order:${o.order_no}`, note: o.name });
       } else {
         licenses.grant({ userId: o.user_id, appId: o.app_id, plan: o.plan, durationDays: o.duration_days, maxDevices: o.max_devices, source: `order:${o.order_no}` });
       }
+      onPaid(o);
       return { credited: true };
     });
   }
@@ -104,17 +128,16 @@ export function createOrders({ db, products, wallet, licenses, alipay, wxpay, no
       return { enabled: methods.length > 0, methods };
     },
 
-    async create({ userId, productId, method, ip = '', userAgent = '' }) {
+    async create({ userId, productId, planId, method, ip = '', userAgent = '' }) {
       const { channel, svc } = pickProvider(method);
-      const p = products.get(Number(productId));
-      if (!p || !p.active) throw badRequest('商品已下架或价格有变，请刷新后重新选择', 'PRODUCT_NOT_FOUND');
+      const it = itemFor({ productId, planId });
       const no = orderNo();
       const r = db.prepare(`
-        INSERT INTO orders (order_no, user_id, product_id, app_id, kind, name, amount_cents, points, plan, duration_days,
-          max_devices, channel, pay_method, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(no, userId, p.id, p.app_id, p.kind, `${p.app_name} · ${p.name}`, p.price_cents, p.points, p.plan,
-        p.duration_days, p.max_devices, channel, method, iso(ORDER_TTL_MS), iso());
+        INSERT INTO orders (order_no, user_id, product_id, member_plan_id, app_id, kind, name, amount_cents, points, plan, duration_days,
+          max_devices, snapshot, channel, pay_method, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(no, userId, it.productId, it.planId, it.appId, it.kind, it.name, it.priceCents, it.points, it.plan,
+        it.durationDays, it.maxDevices, it.snapshot, channel, method, iso(ORDER_TTL_MS), iso());
       const order = get(r.lastInsertRowid);
       try {
         const pay = await svc.createPayment(order, { ip, userAgent });

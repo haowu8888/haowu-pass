@@ -3,6 +3,7 @@ import { randomToken, safeEqual, sha256 } from '../shared/codes.js';
 
 const APP_ID = /^[a-z][a-z0-9-]{1,31}$/;
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000;
+const BUILTIN_APP = 'member';
 
 export function publicApp(a) {
   return a && {
@@ -16,6 +17,8 @@ export function publicApp(a) {
     trialDays: a.trial_days,
     offlineDays: a.offline_days,
     active: Boolean(a.active),
+    // 内置应用（通用会员订单挂在它下面），后台不能编辑
+    builtin: a.id === BUILTIN_APP,
     createdAt: a.created_at
   };
 }
@@ -87,6 +90,7 @@ export function createApps({ db, now }) {
     update(id, input) {
       const old = get(id);
       if (!old) throw notFound('应用不存在');
+      if (id === BUILTIN_APP) throw badRequest('内置应用不能修改');
       const v = cleanInput(input, old);
       db.prepare(`
         UPDATE apps SET name = ?, kind = ?, redirect_uris = ?, points_name = ?, welcome_points = ?, license_prefix = ?,
@@ -98,6 +102,7 @@ export function createApps({ db, now }) {
 
     resetSecret(id) {
       if (!get(id)) throw notFound('应用不存在');
+      if (id === BUILTIN_APP) throw badRequest('内置应用没有密钥');
       const secret = randomToken(24);
       db.prepare('UPDATE apps SET secret_hash = ?, updated_at = ? WHERE id = ?').run(sha256(secret), iso(), id);
       return secret;

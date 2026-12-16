@@ -17,6 +17,11 @@ import { createProducts, publicProduct } from './features/products.js';
 import { createOrders, publicOrder } from './features/orders.js';
 import { createRedeem } from './features/redeem.js';
 import { createAdminQueries } from './features/admin.js';
+import { createMemberships, publicPlan } from './features/memberships.js';
+import {
+  ATTRIBUTION_MAX_AGE_SEC, createGrowth, normalizeChannel, normalizeInviteCode, publicPromo, REF_COOKIE, safeLocalPath, SOURCE_COOKIE
+} from './features/growth.js';
+import { createOps } from './features/ops.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MINUTE = 60_000;
@@ -32,9 +37,12 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   const alipay = createAlipay({ settings, appOrigin: config.appOrigin, now, fetchImpl });
   const wxpay = createWxpay({ settings, appOrigin: config.appOrigin, now, fetchImpl });
   const products = createProducts({ db, apps, now });
-  const orders = createOrders({ db, products, wallet, licenses, alipay, wxpay, now, logger });
-  const redeem = createRedeem({ db, apps, wallet, licenses, now });
+  const memberships = createMemberships({ db, apps, wallet, now, logger });
+  const growth = createGrowth({ db, apps, wallet, memberships, settings, now });
+  const orders = createOrders({ db, products, wallet, licenses, memberships, alipay, wxpay, now, logger, onPaid: (o) => growth.onOrderPaid(o) });
+  const redeem = createRedeem({ db, apps, wallet, licenses, memberships, now });
   const admin = createAdminQueries({ db, now, wallet, licenses });
+  const ops = createOps({ db, settings, growth, now });
 
   const limits = {
     login: createRateLimiter({ limit: 10, windowMs: 15 * MINUTE, message: '登录尝试太多，请 15 分钟后再试' }),
@@ -53,6 +61,9 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   const ADMIN = { auth: 'admin' };
   const APP = { auth: 'app', external: true };
   const EXTERNAL = { external: true };
+  // 本机工具（工具箱、Publisher）用运维令牌调
+  const OPS = { auth: 'ops', external: true };
+  const del = (path, handler, opts) => router.add('DELETE', path, handler, opts);
 
   const startSession = (ctx, token) => setCookie(ctx.res, SESSION_COOKIE, token, { maxAgeSec: SESSION_MAX_AGE_SEC, secure: config.secureCookies });
   const meta = (ctx) => ({ ip: ctx.ip, userAgent: ctx.req.headers['user-agent'] || '' });
@@ -64,6 +75,18 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   const shopSettings = () => settings.get('shop', { buyUrl: '', notice: '' });
   const nowIso = () => now().toISOString();
   const orderOut = (o) => publicOrder(o, nowIso());
+  const clearCookie = (ctx, name) => setCookie(ctx.res, name, '', { maxAgeSec: 0, secure: config.secureCookies });
+  const appsById = () => new Map(apps.list().map((a) => [a.id, a]));
+  const inviteUrl = (code) => `${config.appOrigin}/login?mode=register&ref=${code}`;
+
+  /** 账号中心的兑换框：先按 16 位兑换码查，查不到再按引流口令查 */
+  const redeemOrPromo = (userId, raw, note) => {
+    if (redeem.looksLikeCode(raw) && redeem.exists(raw)) return redeem.redeem({ userId, code: raw, note });
+    const promo = growth.findPromo(raw);
+    if (promo) return growth.claimPromo({ userId, promo });
+    if (redeem.looksLikeCode(raw)) return redeem.redeem({ userId, code: raw, note });
+    throw badRequest('没有这个兑换码或口令。兑换码是 16 位字母和数字，例如 ABCD-EFGH-JKMN-PQRS', 'REDEEM_FORMAT');
+  };
 
   // ---------- 公共 ----------
   get('/health', () => ({ ok: true }));
@@ -84,7 +107,10 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     limits.register.hit(ctx.ip);
     const { user, token } = await auth.register(ctx.body, meta(ctx));
     startSession(ctx, token);
-    audit.log({ actorId: user.id, action: 'user.register', target: user.email, ip: ctx.ip });
+    const signup = growth.onRegister(user.id, { ref: readCookie(ctx.req, REF_COOKIE), source: readCookie(ctx.req, SOURCE_COOKIE) });
+    clearCookie(ctx, REF_COOKIE);
+    clearCookie(ctx, SOURCE_COOKIE);
+    audit.log({ actorId: user.id, action: 'user.register', target: user.email, detail: signup.referredBy || signup.channel ? signup : {}, ip: ctx.ip });
     return { user: publicUser(user) };
   });
 
@@ -110,11 +136,27 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   });
 
   // ---------- 账号中心 ----------
-  get('/api/me', (ctx) => ({
-    user: publicUser(ctx.user),
-    wallets: wallet.listWallets(ctx.user.id),
-    licenses: licenses.listForUser(ctx.user.id)
-  }), USER);
+  get('/api/me', (ctx) => {
+    memberships.syncUser(ctx.user.id);
+    return {
+      user: publicUser(ctx.user),
+      wallets: wallet.listWallets(ctx.user.id),
+      licenses: licenses.listForUser(ctx.user.id),
+      memberships: memberships.detailFor(ctx.user.id)
+    };
+  }, USER);
+
+  get('/api/me/invite', (ctx) => {
+    const code = growth.inviteCodeOf(ctx.user.id);
+    const cfg = growth.referralSettings();
+    const plan = cfg.planId ? memberships.getPlan(cfg.planId) : null;
+    return {
+      code,
+      url: inviteUrl(code),
+      ...growth.inviteStats(ctx.user.id),
+      reward: { planName: plan?.name || null, rewardDays: plan ? cfg.rewardDays : 0, inviteeDays: plan ? cfg.inviteeDays : 0 }
+    };
+  }, USER);
 
   put('/api/me', (ctx) => {
     const name = String(ctx.body.displayName ?? '').trim().slice(0, 30);
@@ -146,6 +188,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     const { order, payUrl, qrCode } = await orders.create({
       userId: ctx.user.id,
       productId: ctx.body.productId,
+      planId: ctx.body.planId,
       method: ctx.body.method,
       ...meta(ctx)
     });
@@ -166,8 +209,8 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
 
   post('/api/redeem', (ctx) => {
     limits.redeem.hit(`u${ctx.user.id}`);
-    const result = redeem.redeem({ userId: ctx.user.id, code: ctx.body.code });
-    audit.log({ actorId: ctx.user.id, action: 'redeem.use', target: result.appId, detail: result, ip: ctx.ip });
+    const result = redeemOrPromo(ctx.user.id, ctx.body.code);
+    audit.log({ actorId: ctx.user.id, action: result.promo ? 'promo.claim' : 'redeem.use', target: result.appId, detail: result, ip: ctx.ip });
     return result;
   }, USER);
 
@@ -192,7 +235,8 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     if (!user || user.status !== 'active') throw forbidden('账号已被停用', 'USER_DISABLED');
     wallet.ensureWelcome(user.id, ctx.app);
-    return { user: publicUser(user), balance: wallet.balance(user.id, ctx.app.id) };
+    memberships.syncUser(user.id);
+    return { user: publicUser(user), balance: wallet.balance(user.id, ctx.app.id), membership: memberships.summaryFor(user.id) };
   }, APP);
 
   // ---------- 应用服务端接口（HTTP Basic：应用 ID + 密钥）----------
@@ -204,7 +248,8 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
 
   get('/api/apps/v1/users/:id', (ctx) => {
     const user = appUser(ctx.params.id);
-    return { user: publicUser(user), balance: wallet.balance(user.id, ctx.app.id) };
+    memberships.syncUser(user.id);
+    return { user: publicUser(user), balance: wallet.balance(user.id, ctx.app.id), membership: memberships.summaryFor(user.id) };
   }, APP);
 
   post('/api/apps/v1/wallet/consume', (ctx) => {
@@ -212,6 +257,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     if (!Number.isSafeInteger(amount) || amount < 1) throw badRequest('amount 应为正整数');
     const user = appUser(ctx.body.userId);
     if (user.status !== 'active') throw forbidden('账号已被停用', 'USER_DISABLED');
+    memberships.syncUser(user.id);
     return wallet.change({ userId: user.id, appId: ctx.app.id, delta: -amount, type: 'consume', idemKey: ctx.body.idemKey ?? null, note: ctx.body.note || '' });
   }, APP);
 
@@ -292,6 +338,32 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     return licenses.trial({ appId: String(ctx.body.app || ''), fingerprint: ctx.body.fingerprint });
   }, EXTERNAL);
 
+  // ---------- 会员、渠道（公开） ----------
+  get('/api/members/plans', () => {
+    const map = appsById();
+    return { items: memberships.listActivePlans().map((p) => publicPlan(p, map)) };
+  });
+
+  /** 内容导流链接：记来源渠道 30 天，再跳到站内路径（只认站内相对路径） */
+  get('/go/:channel', (ctx) => {
+    const channel = normalizeChannel(ctx.params.channel);
+    if (channel) setCookie(ctx.res, SOURCE_COOKIE, channel, { maxAgeSec: ATTRIBUTION_MAX_AGE_SEC, secure: config.secureCookies });
+    redirect(ctx.res, safeLocalPath(ctx.query.to, '/members'));
+  });
+
+
+  // ---------- 运维接口（Bearer 运维令牌） ----------
+  get('/api/ops/summary', () => ops.summary(), OPS);
+
+  const opsPromo = (p) => ({ code: p.code, channel: p.channel, uses: p.uses, active: Boolean(p.active) });
+  get('/api/ops/promos', () => ({ items: growth.listPromos().map((p) => ({ code: p.code, channel: p.channel, uses: p.uses, active: p.active })) }), OPS);
+  post('/api/ops/promos', (ctx) => {
+    const { promo, created } = growth.ensurePromo({ code: ctx.body.code, channel: ctx.body.channel, note: ctx.body.note || '' });
+    if (created) audit.log({ action: 'ops.promo.create', target: promo.code, detail: { channel: promo.channel }, ip: ctx.ip });
+    return { promo: opsPromo(promo) };
+  }, OPS);
+
+
   // ---------- 支付回调 ----------
   post('/api/payments/alipay/notify', (ctx) => {
     const r = orders.handleAlipayNotify(ctx.body);
@@ -352,7 +424,27 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
   get('/api/admin/summary', () => admin.summary(), ADMIN);
 
   get('/api/admin/users', (ctx) => ({ items: admin.listUsers({ q: ctx.query.q || '', before: ctx.query.before ? id(ctx.query.before) : null }) }), ADMIN);
-  get('/api/admin/users/:id', (ctx) => admin.userDetail(id(ctx.params.id)), ADMIN);
+  get('/api/admin/users/:id', (ctx) => {
+    const userId = id(ctx.params.id);
+    const d = admin.userDetail(userId);
+    const u = db.prepare('SELECT u.signup_source, u.referred_by, r.email AS referrer FROM users u LEFT JOIN users r ON r.id = u.referred_by WHERE u.id = ?').get(userId);
+    return {
+      ...d,
+      memberships: memberships.detailFor(userId),
+      membershipLogs: memberships.logsFor(userId, 30),
+      signupSource: u.signup_source,
+      referrer: u.referrer || null,
+      invite: growth.inviteStats(userId)
+    };
+  }, ADMIN);
+  post('/api/admin/users/:id/membership', (ctx) => {
+    const user = appUser(ctx.params.id);
+    const days = Number(ctx.body.days);
+    const note = String(ctx.body.note || '').trim().slice(0, 150);
+    const m = memberships.extend({ userId: user.id, planId: Number(ctx.body.planId), days, source: `admin:${ctx.user.id}`, note: note ? `管理员：${note}` : '管理员调整' });
+    act(ctx, 'admin.membership.adjust', user.id, { email: user.email, planId: m.plan_id, days, note, expiresAt: m.expires_at });
+    return { memberships: memberships.detailFor(user.id) };
+  }, ADMIN);
   post('/api/admin/users/:id/status', (ctx) => {
     const userId = id(ctx.params.id);
     if (userId === ctx.user.id) throw badRequest('不能停用自己');
@@ -477,7 +569,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     return { secret };
   }, ADMIN);
 
-  get('/api/admin/settings', () => ({ alipay: alipay.adminSettings(), wxpay: wxpay.adminSettings(), smtp: mailer.publicSettings(), shop: shopSettings() }), ADMIN);
+  get('/api/admin/settings', () => ({ alipay: alipay.adminSettings(), wxpay: wxpay.adminSettings(), smtp: mailer.publicSettings(), shop: shopSettings(), ops: ops.tokenInfo() }), ADMIN);
   put('/api/admin/settings/alipay', (ctx) => {
     alipay.saveSettings(ctx.body);
     act(ctx, 'admin.settings.alipay', '', { enabled: Boolean(ctx.body.enabled), product: ctx.body.product, keyChanged: Boolean(ctx.body.privateKey) });
@@ -507,6 +599,66 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     return { shop: shopSettings() };
   }, ADMIN);
 
+  // ---------- 后台：会员、邀请、口令、渠道、运维令牌 ----------
+  get('/api/admin/member-plans', () => {
+    const map = appsById();
+    const count = db.prepare('SELECT COUNT(*) AS n FROM memberships WHERE plan_id = ? AND expires_at > ?');
+    return { items: memberships.listPlans().map((p) => ({ ...publicPlan(p, map), activeMembers: count.get(p.id, nowIso()).n })) };
+  }, ADMIN);
+  post('/api/admin/member-plans', (ctx) => {
+    const p = memberships.createPlan(ctx.body);
+    act(ctx, 'admin.memberPlan.create', p.id, publicPlan(p));
+    return { plan: publicPlan(p, appsById()) };
+  }, ADMIN);
+  put('/api/admin/member-plans/:id', (ctx) => {
+    const p = memberships.updatePlan(id(ctx.params.id), ctx.body);
+    act(ctx, 'admin.memberPlan.update', p.id, publicPlan(p));
+    return { plan: publicPlan(p, appsById()) };
+  }, ADMIN);
+
+  get('/api/admin/growth-settings', () => ({ referral: growth.referralSettings(), promoDefaults: growth.promoDefaults() }), ADMIN);
+  put('/api/admin/settings/referral', (ctx) => {
+    const v = growth.saveReferralSettings(ctx.body);
+    act(ctx, 'admin.settings.referral', '', v);
+    return { referral: v };
+  }, ADMIN);
+  put('/api/admin/settings/promo-defaults', (ctx) => {
+    const v = growth.savePromoDefaults(ctx.body);
+    act(ctx, 'admin.settings.promoDefaults', '', v);
+    return { promoDefaults: v };
+  }, ADMIN);
+
+  get('/api/admin/promos', () => ({ items: growth.listPromos() }), ADMIN);
+  post('/api/admin/promos', (ctx) => {
+    const p = publicPromo(growth.createPromo(ctx.body));
+    act(ctx, 'admin.promo.create', p.code, p);
+    return { promo: p };
+  }, ADMIN);
+  put('/api/admin/promos/:id', (ctx) => {
+    const p = publicPromo(growth.updatePromo(id(ctx.params.id), ctx.body));
+    act(ctx, 'admin.promo.update', p.code, p);
+    return { promo: p };
+  }, ADMIN);
+  del('/api/admin/promos/:id', (ctx) => {
+    const p = growth.deletePromo(id(ctx.params.id));
+    act(ctx, 'admin.promo.delete', p.code);
+    return { ok: true };
+  }, ADMIN);
+
+  get('/api/admin/channels', () => ({ items: growth.channelStats() }), ADMIN);
+
+
+  post('/api/admin/settings/ops-token', (ctx) => {
+    const token = ops.resetToken();
+    act(ctx, 'admin.settings.opsToken', '', { action: 'reset' });
+    return { token, ops: ops.tokenInfo() };
+  }, ADMIN);
+  del('/api/admin/settings/ops-token', (ctx) => {
+    ops.revokeToken();
+    act(ctx, 'admin.settings.opsToken', '', { action: 'revoke' });
+    return { ops: ops.tokenInfo() };
+  }, ADMIN);
+
   get('/api/admin/audit', (ctx) => ({ items: audit.list({ before: ctx.query.before ? id(ctx.query.before) : null }) }), ADMIN);
 
   // ---------- 分发 ----------
@@ -524,6 +676,11 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     const url = new URL(req.url, 'http://localhost');
     const ctx = { req, res, url, params: {}, query: Object.fromEntries(url.searchParams), body: {}, rawBody: '', ip: clientIp(req, config.trustProxy) };
     try {
+      // 邀请链接 /login?ref=…、/members?ref=…：记 30 天，注册时归到邀请人
+      if ((req.method === 'GET' || req.method === 'HEAD') && !url.pathname.startsWith('/api/')) {
+        const ref = normalizeInviteCode(url.searchParams.get('ref'));
+        if (ref) setCookie(res, REF_COOKIE, ref, { maxAgeSec: ATTRIBUTION_MAX_AGE_SEC, secure: config.secureCookies });
+      }
       const found = router.match(req.method, url.pathname);
       if (!found) {
         if (req.method === 'GET' || req.method === 'HEAD') {
@@ -546,6 +703,8 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
         if (route.opts.auth === 'admin' && ctx.user.role !== 'admin') throw forbidden('需要管理员权限');
       } else if (route.opts.auth === 'app') {
         ctx.app = apps.authenticate(req.headers.authorization);
+      } else if (route.opts.auth === 'ops') {
+        ops.authenticate(req.headers.authorization);
       }
       const result = await route.handler(ctx);
       if (!res.headersSent && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });
@@ -563,5 +722,5 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     }
   }
 
-  return { handle, services: { auth, apps, wallet, licenses, products, orders, redeem, settings, alipay, wxpay, mailer, audit } };
+  return { handle, services: { auth, apps, wallet, licenses, products, orders, redeem, settings, alipay, wxpay, mailer, audit, memberships, growth, ops } };
 }

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Publisher 一键分发 · 视频和图文一次发到 22 个平台</title>
+<meta name="description" content="Publisher 是 Windows 桌面发布工具：视频和 Markdown 图文统一入库，一次分发到 B站、抖音、小红书、视频号、公众号等 22 个平台，支持定时发布、数据看板、选题雷达和违禁词检查。下载即可免费试用 7 天。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Publisher 一键分发">
+<meta property="og:description" content="视频和图文一次发到 22 个平台，定时发布、数据看板、选题雷达、违禁词检查。下载免费试用 7 天。">
+<meta property="og:image" content="/assets/publisher/library.webp">
+<meta name="theme-color" content="#0f1013">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/publisher.js"></script>
+</head>
+<body class="site pub">
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="/members"><span class="seal">通</span><span class="site-name">Haowu 通行证</span></a>
+    <nav class="site-nav" aria-label="站点">
+      <a href="/members">会员</a>
+      <a href="/publisher" aria-current="page">Publisher</a>
+    </nav>
+    <a class="btn small" href="/login?next=%2Fpublisher" id="acct">登录</a>
+  </div>
+</header>
+<main class="site-main">
+  <section class="p-hero">
+    <p class="eyebrow">PUBLISHER · WINDOWS 桌面软件</p>
+    <h1>做好一条内容，<br><span class="hl">一次发到 22 个平台</span></h1>
+    <p class="lead">视频和 Markdown 图文统一入库，选好平台就开始分发。可以每条先过目再提交，也可以全自动、按时间表定时发。</p>
+    <div class="cta">
+      <a class="btn primary large download" href="https://cloudreve.haowu.fun/s/19I6" target="_blank" rel="noopener">下载 · 免费试用 7 天</a>
+      <a class="btn large" href="#pricing">看价格</a>
+    </div>
+    <p class="fine">下载安装就能试用，不用注册。Windows x64，需要 WebView2 和 Chrome 或 Edge。</p>
+    <div class="p-window">
+      <div class="bar"><i></i><i></i><i></i></div>
+      <img src="/assets/publisher/library.webp" width="1165" height="721" alt="Publisher 素材库：左边是视频和文章列表，每条显示已发布的平台；右边编辑标题、简介、标签、合集">
+    </div>
+  </section>
+
+  <section class="p-platforms">
+    <p class="eyebrow">已接入</p>
+    <h2>国内主流平台，<wbr>外加 YouTube</h2>
+    <div class="p-chips">
+      <span>哔哩哔哩</span><span>抖音</span><span>快手</span><span>小红书</span><span>视频号</span><span>百家号</span><span>微博</span><span>大鱼号</span><span>企鹅号</span><span>搜狐视频</span><span>搜狐号</span><span>知乎</span><span>网易号</span><span>一点号</span><span>CSDN</span><span>AcFun</span>
+      <span data-kind="video">芒果 TV</span><span data-kind="video">爱奇艺号</span><span data-kind="video">YouTube</span>
+      <span data-kind="article">公众号</span><span data-kind="article">头条号</span><span data-kind="article">掘金</span>
+    </div>
+    <div class="p-legend"><span><i style="background:#9aa1ad"></i>视频和图文</span><span><i style="background:#ff4f87"></i>只发视频</span><span><i style="background:#ffb347"></i>只发图文</span></div>
+  </section>
+
+  <section class="p-feature">
+    <div class="text">
+      <span class="num">01 · 素材库</span>
+      <h2>拖进来，改一次，到处发</h2>
+      <p>把视频或 .md 文件拖进窗口，也可以从指定文件夹自动同步。标题、简介、标签、封面按你定的规则读出来，在一个地方改好。</p>
+      <ul>
+        <li>按各平台的字数上限实时检查，超出的平台直接列出来</li>
+        <li>视频同目录的 _caption.txt 读成简介和标签，图文文件夹里的 cover.* 当封面</li>
+        <li>每条素材发到了哪些平台，一眼能看到</li>
+      </ul>
+    </div>
+    <div class="p-shot"><img src="/assets/publisher/editor.webp" width="685" height="540" loading="lazy" alt="素材编辑框：标题、简介、标签，下方列出超出字数上限的平台"></div>
+  </section>
+
+  <section class="p-feature flip">
+    <div class="text">
+      <span class="num">02 · 定时发布</span>
+      <h2>排好时间表，到点自己发</h2>
+      <p>视频和文章分开设：每天几点、每次几条、发哪些平台。窗口关到托盘照样跑，到点前还会先从同步文件夹取新素材。</p>
+      <ul>
+        <li>待发布队列可以拖动调整顺序</li>
+        <li>还在改的文件留到下一轮，不会发半成品</li>
+        <li>开机自启，直接进托盘</li>
+      </ul>
+    </div>
+    <div class="p-shot"><img src="/assets/publisher/scheduler.webp" width="1165" height="721" loading="lazy" alt="定时发布页：视频和文章各自的时段、每批数量和平台"></div>
+  </section>
+
+  <section class="p-feature">
+    <div class="text">
+      <span class="num">03 · 任务</span>
+      <h2>发成没发成，清清楚楚</h2>
+      <p>每个平台一条任务。人工确认模式下软件填好表单，你在浏览器里看一眼再点提交；全自动模式直接提交。</p>
+      <ul>
+        <li>失败的任务留截图，看得到卡在哪一步</li>
+        <li>处理好之后一键重试失败的</li>
+        <li>遇到要扫码、过滑块的平台，任务转成「待确认」等你来点</li>
+      </ul>
+    </div>
+    <div class="p-shot"><img src="/assets/publisher/tasks.webp" width="1165" height="721" loading="lazy" alt="任务页：各平台发布状态、进度和重试入口"></div>
+  </section>
+
+  <section>
+    <div class="p-section-head">
+      <p class="eyebrow">不只是发布</p>
+      <h2>发完之后，接着帮你看数据、找选题</h2>
+    </div>
+    <div class="p-grid">
+      <div><span class="ico">▲</span><h3>数据看板</h3><p>读取各平台作品的播放、点赞、评论和粉丝数，看每天新增和近 30 天走势，不用挨个后台去翻。</p></div>
+      <div><span class="ico">◎</span><h3>选题雷达</h3><p>内置几十个 AI 领域的官方和媒体信息源，用你配置的大模型给新报道打分，每天挑出值得做的选题。</p></div>
+      <div><span class="ico">▤</span><h3>每周复盘</h3><p>各平台播放和涨粉跟上周比，哪些作品起量了，再让模型写一段复盘。</p></div>
+      <div><span class="ico">!</span><h3>违禁词检查</h3><p>标题、正文、标签边写边查国内平台常见的违禁词和限流词，全自动发布遇到红线词会先拦下来。</p></div>
+      <div><span class="ico">⇄</span><h3>登录同步插件</h3><p>配套的 Chrome 插件把你日常浏览器里已登录的账号同步过来，少扫很多次码。</p></div>
+      <div><span class="ico">↻</span><h3>自动更新</h3><p>有新版本时在设置页提示，平台改版后的适配跟着更新走。</p></div>
+    </div>
+  </section>
+
+  <section class="p-pricing" id="pricing">
+    <div class="p-section-head">
+      <p class="eyebrow">价格</p>
+      <h2>先试 7 天，觉得好用再买</h2>
+    </div>
+    <div class="p-trial">
+      <div><strong>免费试用 7 天，功能不打折</strong><p>下载安装就开始，不用注册、不用填卡。试用到期后输入授权码继续用。</p></div>
+      <a class="btn primary download" href="https://cloudreve.haowu.fun/s/19I6" target="_blank" rel="noopener">下载 Publisher</a>
+    </div>
+    <div class="p-prices" id="prices"><p class="muted">价格加载中…</p></div>
+    <p class="muted small">买好后授权码在「账号中心 → 我的授权」，到软件设置页粘贴即可激活。续费沿用原授权码，从原到期日往后加。</p>
+  </section>
+
+  <section>
+    <div class="p-section-head"><h2>常见问题</h2></div>
+    <div class="faq">
+      <details><summary>支持什么系统？</summary><p>Windows x64。需要 WebView2 Runtime 和 Chrome 或 Edge。提供安装版和免安装版（解压即用）。</p></details>
+      <details><summary>账号密码会上传吗？</summary><p>不会。平台登录状态保存在本机独立的浏览器配置里，发布也在你电脑上的浏览器里完成。</p></details>
+      <details><summary>一个授权能用几台电脑？</summary><p>每个套餐写明了可绑定的电脑数。换电脑时在账号中心自己解绑（30 天内 3 次），软件里「退出授权」也能释放名额。</p></details>
+      <details><summary>断网还能用吗？</summary><p>可以。软件联网续签一次后，断网也能继续用一段时间，联网后自动续上。</p></details>
+      <details><summary>平台改版了发不出去怎么办？</summary><p>失败任务会留截图和原因，可以先手动处理再重试；适配修好后随自动更新推送。</p></details>
+    </div>
+  </section>
+</main>
+<footer class="site-foot"><div class="inner">Publisher 由 Haowu 出品 · 购买和授权走 Haowu 通行证</div></footer>
+</body>
+</html>

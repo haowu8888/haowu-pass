@@ -1,8 +1,7 @@
 import { api, confirmAction, copy, dt, duration, h, money, mount, openForm, run, toast } from './ui.js';
-import { qrSvgDataUrl } from './qr.js';
+import { startPay } from './pay.js';
 
 const root = document.getElementById('app');
-const METHOD_LABEL = { alipay: '支付宝', wechat: '微信支付' };
 const STATUS = {
   pending: ['待付款', 'warn'], paid: ['已完成', 'ok'], expired: ['已过期', ''], cancelled: ['已取消', '']
 };
@@ -10,16 +9,18 @@ const LEDGER_TYPE = {
   welcome: '新用户赠送', grant: '赠送', recharge: '充值', redeem: '兑换码', consume: '使用', refund: '退回', adjust: '调整'
 };
 
-let state = { config: null, me: null, products: [], orders: [] };
+let state = { config: null, me: null, products: [], orders: [], plans: [], invite: null };
 
 async function load() {
-  const [config, me, products, orders] = await Promise.all([
+  const [config, me, products, orders, plans, invite] = await Promise.all([
     api('GET', '/api/config'),
     api('GET', '/api/me'),
     api('GET', '/api/products'),
-    api('GET', '/api/me/orders')
+    api('GET', '/api/me/orders'),
+    api('GET', '/api/members/plans'),
+    api('GET', '/api/me/invite')
   ]);
-  state = { config, me, products: products.items, orders: orders.items };
+  state = { config, me, products: products.items, orders: orders.items, plans: plans.items, invite };
 }
 
 function render() {
@@ -28,12 +29,44 @@ function render() {
   document.getElementById('who').textContent = me.user.displayName ? `${me.user.displayName}（${me.user.email}）` : me.user.email;
   document.getElementById('admin-link').hidden = me.user.role !== 'admin';
   mount(root,
+    membershipSection(),
     walletsSection(),
     licensesSection(),
     shopSection(),
     redeemSection(),
+    inviteSection(),
     ordersSection(),
     accountSection());
+}
+
+// ---------- 通用会员 ----------
+const grantText = (grants) => grants.map((g) => `${g.appName} ${g.points} ${g.pointsName}`).join('、');
+
+function membershipSection() {
+  const active = state.me.memberships.filter((m) => m.active);
+  if (!active.length && !state.plans.length) return null;
+  const head = h('div', { class: 'section-head' }, h('h2', {}, '通用会员'),
+    h('a', { href: '/members' }, active.length ? '续费或换套餐 →' : '看看会员套餐 →'));
+  if (!active.length) {
+    const cheapest = [...state.plans].sort((a, b) => a.priceCents - b.priceCents)[0];
+    return h('section', { class: 'section', id: 'membership' }, head,
+      h('div', { class: 'card member-cta' },
+        h('div', {},
+          h('strong', {}, '一张会员，旗下网站都能用'),
+          h('p', { class: 'muted small' }, '每 30 天自动发各应用的点数，可以同时开几个套餐。',
+            cheapest ? ` ${money(cheapest.priceCents)} 起。` : '')),
+        h('a', { class: 'btn primary', href: '/members' }, '开通会员')));
+  }
+  return h('section', { class: 'section', id: 'membership' }, head,
+    h('div', { class: 'grid wide' }, active.map((m) => {
+      const soon = new Date(m.expiresAt) - Date.now() < 7 * 86400_000;
+      return h('div', { class: 'card member-card' },
+        h('div', { class: 'section-head' }, h('h3', {}, m.name), h('span', { class: `pill ${soon ? 'warn' : 'ok'}` }, soon ? '快到期' : '会员中')),
+        h('dl', { class: 'kv' },
+          h('dt', {}, '到期'), h('dd', {}, dt(m.expiresAt, false)),
+          m.grants.length > 0 && [h('dt', {}, '每 30 天'), h('dd', {}, grantText(m.grants))],
+          m.nextGrantAt && [h('dt', {}, '下一期'), h('dd', {}, dt(m.nextGrantAt))]));
+    })));
 }
 
 function walletsSection() {
@@ -150,78 +183,24 @@ function productDesc(p) {
 
 const pointsNameOf = (appId) => state.me.wallets.find((w) => w.appId === appId)?.pointsName || '积分';
 
-async function chooseMethod(title) {
-  const methods = state.config.payment.methods;
-  if (methods.length === 1) return methods[0];
-  let picked = null;
-  const ok = await openForm({
-    title,
-    fields: [{ name: 'method', label: '付款方式', type: 'select', value: methods[0], options: methods.map((m) => ({ value: m, label: METHOD_LABEL[m] || m })) }],
-    submitText: '去付款',
-    onSubmit: async (v) => { picked = v.method; }
-  });
-  return ok ? picked : null;
-}
-
-function showQrPay({ order, method, qrCode }) {
-  const label = METHOD_LABEL[method] || method;
-  let timer = null;
-  let checking = false;
-  const statusText = h('p', { class: 'muted small' }, `请打开${label}扫一扫完成付款，付款后自动到账`);
-  const checkNow = async () => {
-    if (checking) return false;
-    checking = true;
-    try {
-      const r = await api('POST', `/api/orders/${order.id}/sync`, {});
-      if (r.order.status === 'paid') {
-        clearInterval(timer);
-        dialog.close();
-        toast('付款成功，已到账');
-        await refresh();
-        return true;
-      }
-      return false;
-    } finally {
-      checking = false;
-    }
-  };
-  const dialog = h('dialog', { class: 'dialog qr-dialog' },
-    h('h2', {}, `${label}扫码付款`),
-    h('p', { class: 'muted small' }, `${order.name} · `, h('strong', {}, money(order.amountCents))),
-    h('div', { class: 'qr-wrap' }, h('img', { class: 'qr', src: qrSvgDataUrl(qrCode), alt: `${label}收款二维码` })),
-    statusText,
-    h('div', { class: 'actions' },
-      h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, '关闭'),
-      h('button', {
-        class: 'btn primary', type: 'button',
-        onclick: (e) => run(e.currentTarget, async () => {
-          if (!await checkNow()) toast('还没查到付款，如果已付款请稍等几秒再点', 'error');
-        })
-      }, '我已付款')));
-  timer = setInterval(() => { checkNow().catch(() => {}); }, 2500);
-  dialog.addEventListener('close', () => { clearInterval(timer); dialog.remove(); });
-  document.body.append(dialog);
-  dialog.showModal();
-}
+const payMethods = () => state.config.payment.methods;
 
 async function buy(button, p) {
-  const method = await chooseMethod(`购买 ${p.appName} · ${p.name}（${money(p.priceCents)}）`);
-  if (!method) return;
-  await run(button, async () => {
-    const { order, payUrl, qrCode } = await api('POST', '/api/orders', { productId: p.id, method });
-    if (payUrl) location.href = payUrl;
-    else if (qrCode) {
-      await refresh();
-      showQrPay({ order, method, qrCode });
-    }
+  await startPay({
+    button,
+    methods: payMethods(),
+    title: `购买 ${p.appName} · ${p.name}（${money(p.priceCents)}）`,
+    create: (method) => api('POST', '/api/orders', { productId: p.id, method }),
+    onCreated: refresh,
+    onPaid: refresh
   });
 }
 
 function redeemSection() {
-  const input = h('input', { id: 'redeem-code', placeholder: 'XXXX-XXXX-XXXX-XXXX', autocomplete: 'off', class: 'mono', 'aria-label': '兑换码' });
+  const input = h('input', { id: 'redeem-code', placeholder: '兑换码或口令', autocomplete: 'off', class: 'mono', 'aria-label': '兑换码或口令' });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, '兑换');
   return h('section', { class: 'section', id: 'redeem' },
-    h('div', { class: 'section-head' }, h('h2', {}, '兑换码'),
+    h('div', { class: 'section-head' }, h('h2', {}, '兑换码 / 口令'),
       state.config.shop.buyUrl && h('a', { href: state.config.shop.buyUrl, target: '_blank', rel: 'noopener' }, '去购买兑换码 →')),
     state.config.shop.notice && h('p', { class: 'notice' }, state.config.shop.notice),
     h('form', {
@@ -232,13 +211,34 @@ function redeemSection() {
         run(submit, async () => {
           const r = await api('POST', '/api/redeem', { code: input.value });
           input.value = '';
-          toast(r.kind === 'points'
-            ? `兑换成功：${r.appName} +${r.points} ${r.pointsName}`
-            : `兑换成功：${r.appName} ${r.plan}${r.expiresAt ? `，到期 ${dt(r.expiresAt, false)}` : '（永久）'}`);
+          const what = r.promo ? '领取成功' : '兑换成功';
+          if (r.kind === 'points') toast(`${what}：${r.appName} +${r.points} ${r.pointsName}`);
+          else if (r.kind === 'membership') toast(`${what}：通用会员「${r.plan}」+${r.days} 天，到期 ${dt(r.expiresAt, false)}`);
+          else toast(`${what}：${r.appName} ${r.plan}${r.expiresAt ? `，到期 ${dt(r.expiresAt, false)}` : '（永久）'}`);
           await refresh();
         });
       }
     }, input, submit));
+}
+
+// ---------- 邀请好友 ----------
+function inviteSection() {
+  const inv = state.invite;
+  if (!inv) return null;
+  const r = inv.reward;
+  const rule = r.rewardDays > 0
+    ? `好友用你的链接注册，第一次在线付款后，你得 ${r.rewardDays} 天「${r.planName}」会员${r.inviteeDays > 0 ? `；好友注册就送 ${r.inviteeDays} 天` : ''}。`
+    : '好友用你的链接注册后会记在你名下。';
+  return h('section', { class: 'section', id: 'invite' },
+    h('div', { class: 'section-head' }, h('h2', {}, '邀请好友')),
+    h('div', { class: 'card invite-card' },
+      h('p', { class: 'small' }, rule),
+      h('div', { class: 'key-row' },
+        h('span', { class: 'key invite-url' }, inv.url),
+        h('button', { class: 'btn small primary', type: 'button', onclick: () => copy(inv.url) }, '复制链接')),
+      h('dl', { class: 'kv' },
+        h('dt', {}, '已邀请'), h('dd', {}, `${inv.invited} 人`),
+        h('dt', {}, '已获奖励'), h('dd', {}, inv.rewardedDays > 0 ? `${inv.rewardedCount} 次，共 ${inv.rewardedDays} 天会员` : '还没有'))));
 }
 
 function ordersSection() {
@@ -272,15 +272,13 @@ async function syncOrder(button, id) {
 }
 
 async function payAgain(button, o) {
-  const method = await chooseMethod(`继续付款：${o.name}（${money(o.amountCents)}）`);
-  if (!method) return;
-  await run(button, async () => {
-    const { order, payUrl, qrCode } = await api('POST', `/api/orders/${o.id}/pay`, { method });
-    if (payUrl) location.href = payUrl;
-    else if (qrCode) {
-      await refresh();
-      showQrPay({ order, method, qrCode });
-    }
+  await startPay({
+    button,
+    methods: payMethods(),
+    title: `继续付款：${o.name}（${money(o.amountCents)}）`,
+    create: (method) => api('POST', `/api/orders/${o.id}/pay`, { method }),
+    onCreated: refresh,
+    onPaid: refresh
   });
 }
 

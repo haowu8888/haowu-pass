@@ -12,7 +12,9 @@ const table = (head, rows, empty = '暂无数据') => h('div', { class: 'table-w
   h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, c)))),
   h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: head.length, class: 'empty' }, empty)))));
 const btn = (label, onclick, cls = '') => h('button', { class: `btn small ${cls}`, type: 'button', onclick: (e) => run(e.currentTarget, onclick) }, label);
-const appOptions = (filter = () => true) => appsCache.filter(filter).map((a) => ({ value: a.id, label: `${a.name}（${a.id}）` }));
+// 内置应用 member（通用会员订单挂在它下面）不出现在选择框里
+const appOptions = (filter = () => true) => appsCache.filter((a) => !a.builtin && filter(a)).map((a) => ({ value: a.id, label: `${a.name}（${a.id}）` }));
+const webApps = () => appsCache.filter((a) => !a.builtin && a.kind === 'web');
 const title = (text, ...extra) => h('div', { class: 'section-head' }, h('h1', {}, text), ...extra);
 
 async function loadApps() {
@@ -117,7 +119,9 @@ async function adminRedeem(user, onDone) {
   if (!ok) return false;
   toast(result.kind === 'points'
     ? `兑换成功：${result.user.email} ${result.appName} +${result.points} ${result.pointsName}（余额 ${result.balance}）`
-    : `兑换成功：${result.user.email} ${result.appName} ${result.plan}${result.expiresAt ? `（到期 ${dt(result.expiresAt, false)}）` : '（永久）'}`);
+    : result.kind === 'membership'
+      ? `兑换成功：${result.user.email} 通用会员「${result.plan}」+${result.days} 天（到期 ${dt(result.expiresAt, false)}）`
+      : `兑换成功：${result.user.email} ${result.appName} ${result.plan}${result.expiresAt ? `（到期 ${dt(result.expiresAt, false)}）` : '（永久）'}`);
   await onDone?.();
   return true;
 }
@@ -157,6 +161,18 @@ async function userDetail(id, reload) {
     d.wallets.length ? h('p', {}, d.wallets.map((w) => `${w.appName}：${w.balance}`).join('　')) : h('p', { class: 'muted' }, '没有余额'),
     h('h3', {}, '授权'),
     d.licenses.length ? h('ul', {}, d.licenses.map((l) => h('li', {}, `${l.appName} ${l.plan} · ${l.key} · ${l.expiresAt ? `到期 ${dt(l.expiresAt, false)}` : '永久'}${l.status !== 'active' ? '（已停用）' : ''}`))) : h('p', { class: 'muted' }, '没有授权'),
+    h('h3', {}, '通用会员'),
+    d.memberships.length
+      ? h('ul', {}, d.memberships.map((m) => h('li', {}, `${m.name} · 到期 ${dt(m.expiresAt)}${m.active ? '' : '（已过期）'} · 已发 ${m.periods} 期`)))
+      : h('p', { class: 'muted' }, '没有会员'),
+    d.membershipLogs.length > 0 && h('details', {}, h('summary', { class: 'small' }, '会员变动记录'),
+      table(['时间', '套餐', '天数', '来源', '到期'], d.membershipLogs.map((l) => h('tr', {},
+        h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.planName), h('td', { class: 'num' }, l.days > 0 ? `+${l.days}` : l.days),
+        h('td', { class: 'small' }, l.note || l.source), h('td', { class: 'num' }, dt(l.expiresAt, false)))))),
+    h('dl', { class: 'kv small' },
+      h('dt', {}, '来源渠道'), h('dd', {}, d.signupSource || '—'),
+      h('dt', {}, '邀请人'), h('dd', {}, d.referrer || '—'),
+      h('dt', {}, '邀请了'), h('dd', {}, `${d.invite.invited} 人，奖励 ${d.invite.rewardedDays} 天`)),
     h('h3', {}, '最近流水'),
     table(['时间', '应用', '类型', '变动', '余额'], d.ledger.map((l) => h('tr', {},
       h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.appName), h('td', {}, LEDGER_TYPE[l.type] || l.type, l.note && h('div', { class: 'muted small' }, l.note)),
@@ -167,6 +183,21 @@ async function userDetail(id, reload) {
       }),
       btn('使用兑换码', async () => {
         if (await adminRedeem(d.user, reload)) { dialog.close(); userDetail(id, reload); }
+      }),
+      btn('会员天数', async () => {
+        const { items: plans } = await api('GET', '/api/admin/member-plans');
+        if (!plans.length) { toast('请先在「会员套餐」里建套餐', 'error'); return; }
+        const ok = await openForm({
+          title: '调整会员天数',
+          intro: '正数开通或延长（从现在和原到期较晚的一天起算，新开通立刻发第一期点数），负数缩短。会记操作日志。',
+          fields: [
+            { name: 'planId', label: '套餐', type: 'select', options: plans.map((p) => ({ value: p.id, label: `${p.name}${p.active ? '' : '（已下架）'}` })) },
+            { name: 'days', label: '天数', type: 'number', step: 1, hint: '例如 30；减 7 天填 -7' },
+            { name: 'note', label: '原因', placeholder: '例如：闲鱼卖卡 / 补偿' }
+          ],
+          onSubmit: (v) => api('POST', `/api/admin/users/${id}/membership`, { planId: Number(v.planId), days: Number(v.days), note: v.note })
+        });
+        if (ok) { dialog.close(); toast('已调整'); userDetail(id, reload); }
       }),
       btn('调整余额', async () => {
         const ok = await openForm({
@@ -260,7 +291,9 @@ function grantFields(kind, v = {}) {
     ];
 }
 
-const grantSummary = (x) => (x.kind === 'points' ? `${x.points} 点` : `${x.plan} · ${duration(x.durationDays)} · ${x.maxDevices} 台`);
+const grantSummary = (x) => (x.kind === 'points' ? `${x.points} 点`
+  : x.kind === 'membership' ? `会员「${x.plan}」${x.durationDays} 天`
+    : `${x.plan} · ${duration(x.durationDays)} · ${x.maxDevices} 台`);
 
 async function products() {
   const { items } = await api('GET', '/api/admin/products');
@@ -296,11 +329,13 @@ async function products() {
       h('td', { class: 'actions' }, btn('编辑', () => edit(p)))))));
 }
 
-async function pickKind() {
+async function pickKind(withMembership = false) {
   let kind = null;
+  const options = [{ value: 'points', label: '点数包（网站）' }, { value: 'license', label: '软件授权（桌面软件）' }];
+  if (withMembership) options.push({ value: 'membership', label: '通用会员天数' });
   const ok = await openForm({
     title: '选择类型',
-    fields: [{ name: 'kind', label: '类型', type: 'select', options: [{ value: 'points', label: '点数包（网站）' }, { value: 'license', label: '软件授权（桌面软件）' }] }],
+    fields: [{ name: 'kind', label: '类型', type: 'select', options }],
     submitText: '下一步',
     onSubmit: async (v) => { kind = v.kind; }
   });
@@ -311,20 +346,29 @@ async function pickKind() {
 async function redeem() {
   const { items } = await api('GET', '/api/admin/redeem/batches');
   const create = async () => {
-    const kind = await pickKind();
+    const kind = await pickKind(true);
     if (!kind) return;
+    const plans = kind === 'membership' ? (await api('GET', '/api/admin/member-plans')).items : [];
+    if (kind === 'membership' && !plans.length) { toast('请先在「会员套餐」里建套餐', 'error'); return; }
     let result;
     const ok = await openForm({
-      title: `生成${kind === 'points' ? '点数' : '授权'}兑换码`,
+      title: `生成${{ points: '点数', license: '授权', membership: '会员' }[kind]}兑换码`,
       fields: [
-        { name: 'appId', label: '应用', type: 'select', options: appOptions((a) => (kind === 'points' ? a.kind === 'web' : a.kind === 'desktop')) },
-        ...grantFields(kind),
+        ...(kind === 'membership'
+          ? [
+            { name: 'planId', label: '会员套餐', type: 'select', options: plans.map((p) => ({ value: p.id, label: `${p.name}（${p.durationDays} 天）` })) },
+            { name: 'durationDays', label: '天数', type: 'number', value: plans[0].durationDays, min: 1, step: 1, hint: '兑换后加多少天会员' }
+          ]
+          : [
+            { name: 'appId', label: '应用', type: 'select', options: appOptions((a) => (kind === 'points' ? a.kind === 'web' : a.kind === 'desktop')) },
+            ...grantFields(kind)
+          ]),
         { name: 'count', label: '数量', type: 'number', value: 10, min: 1, step: 1, hint: '一次最多 500 个' },
         { name: 'note', label: '备注', placeholder: '例如：闲鱼 12 月' }
       ],
       submitText: '生成',
       onSubmit: async (v) => {
-        result = await api('POST', '/api/admin/redeem/batches', { ...v, kind, points: Number(v.points || 0), maxDevices: Number(v.maxDevices || 1), durationDays: v.durationDays === '' ? null : Number(v.durationDays), count: Number(v.count) });
+        result = await api('POST', '/api/admin/redeem/batches', { ...v, kind, planId: v.planId ? Number(v.planId) : undefined, points: Number(v.points || 0), maxDevices: Number(v.maxDevices || 1), durationDays: v.durationDays === '' || v.durationDays === undefined ? null : Number(v.durationDays), count: Number(v.count) });
       }
     });
     if (!ok) return;
@@ -465,18 +509,18 @@ async function apps() {
   mount(main,
     title('应用', btn('接入新应用', () => edit(null), 'primary')),
     table(['应用', '类型', '配置', ''], appsCache.map((a) => h('tr', {},
-      h('td', {}, a.name, h('div', { class: 'mono small muted' }, a.id), !a.active && pill(['已停用', 'bad'])),
+      h('td', {}, a.name, h('div', { class: 'mono small muted' }, a.id), !a.active && !a.builtin && pill(['已停用', 'bad'])),
       h('td', {}, a.kind === 'web' ? '网站' : '桌面软件'),
       h('td', { class: 'small' }, a.kind === 'web'
         ? [h('div', {}, `新用户赠送 ${a.welcomePoints} ${a.pointsName}`), a.redirectUris.map((u) => h('div', { class: 'mono muted' }, u))]
         : [h('div', {}, `授权码前缀 ${a.licensePrefix}`), h('div', { class: 'muted' }, `试用 ${a.trialDays} 天 · 离线可用 ${a.offlineDays} 天`)]),
-      h('td', { class: 'actions' },
+      h('td', { class: 'actions' }, a.builtin ? h('span', { class: 'muted small' }, '内置，会员订单用') : [
         btn('编辑', () => edit(a)),
         btn('重置密钥', async () => {
           if (!await confirmAction({ title: '重置密钥？', message: '旧密钥立即失效，应用服务端要换成新密钥才能继续调用。', confirmText: '重置', danger: true })) return;
           const { secret } = await api('POST', `/api/admin/apps/${a.id}/reset-secret`, {});
           showSecret({ title: '新密钥', message: '只显示这一次。', text: secret });
-        }, 'danger'))))),
+        }, 'danger')])))),
     h('div', { class: 'card section' },
       h('h2', {}, '接入说明'),
       h('dl', { class: 'kv small' },
@@ -603,11 +647,196 @@ async function settings() {
         toast(`已发到 ${r.to}`);
       }))),
     h('div', { class: 'card section' },
+      h('div', { class: 'section-head' }, h('h2', {}, '运维令牌'), s.ops.set ? pill(['已生成', 'ok']) : pill(['未生成', ''])),
+      h('p', { class: 'muted small' }, '给本机的工具箱、Publisher 调 /api/ops/* 用（Authorization: Bearer 令牌）。明文只在生成时显示一次，只放在本机设置里，不要写进任何仓库。'),
+      h('dl', { class: 'kv' },
+        h('dt', {}, '令牌'), h('dd', { class: 'mono' }, s.ops.hint || '—'),
+        h('dt', {}, '生成时间'), h('dd', {}, dt(s.ops.createdAt))),
+      h('div', { class: 'toolbar' },
+        btn(s.ops.set ? '重置令牌' : '生成令牌', async () => {
+          if (s.ops.set && !await confirmAction({ title: '重置运维令牌？', message: '旧令牌立即失效，工具箱和 Publisher 里要换成新令牌。', confirmText: '重置', danger: true })) return;
+          const r = await api('POST', '/api/admin/settings/ops-token', {});
+          showSecret({ title: '运维令牌', message: '只显示这一次。填到工具箱、Publisher 的通行证设置里。', text: r.token });
+          settings();
+        }, 'primary'),
+        s.ops.set && btn('停用', async () => {
+          if (!await confirmAction({ title: '停用运维令牌？', message: '停用后 /api/ops/* 全部拒绝，直到重新生成。', confirmText: '停用', danger: true })) return;
+          await api('DELETE', '/api/admin/settings/ops-token');
+          settings();
+        }, 'danger'))),
+    h('div', { class: 'card section' },
       h('h2', {}, '兑换码购买'),
       h('dl', { class: 'kv' },
         h('dt', {}, '购买链接'), h('dd', {}, s.shop.buyUrl || '—'),
         h('dt', {}, '提示'), h('dd', {}, s.shop.notice || '—')),
       h('div', { class: 'toolbar' }, btn('修改', editShop, 'primary'))));
+}
+
+// ---------- 会员套餐 + 邀请返利 ----------
+async function members() {
+  const [{ items }, g] = await Promise.all([api('GET', '/api/admin/member-plans'), api('GET', '/api/admin/growth-settings')]);
+  const apps = webApps();
+  const edit = async (p) => {
+    const old = Object.fromEntries((p?.grants || []).map((x) => [x.appId, x.points]));
+    const ok = await openForm({
+      title: p ? `编辑套餐：${p.name}` : '新建会员套餐',
+      intro: p ? '改价只影响之后的新订单；改权益从下一期发放起生效。' : '会员按每 30 天一期给各应用发点数，最后不足 30 天的一期按天折算。',
+      fields: [
+        { name: 'name', label: '名称', value: p?.name, placeholder: '月卡' },
+        { name: 'description', label: '说明（可不填）', value: p?.description, placeholder: '适合偶尔用一用' },
+        { name: 'price', label: '价格（元）', type: 'number', value: p ? (p.priceCents / 100).toFixed(2) : '', step: '0.01', min: '0.01' },
+        { name: 'durationDays', label: '天数', type: 'number', value: p?.durationDays ?? 30, min: 1, step: 1, hint: '30 / 90 / 365…' },
+        ...apps.map((a) => ({ name: `g_${a.id}`, label: `每 30 天送「${a.name}」${a.pointsName}`, type: 'number', value: old[a.id] ?? 0, min: 0, step: 1 })),
+        { name: 'sort', label: '排序', type: 'number', value: p?.sort ?? 0, hint: '数字小的排前面', step: 1 },
+        { name: 'active', label: '上架', type: 'checkbox', value: p ? p.active : true }
+      ],
+      onSubmit: (v) => {
+        const grants = Object.fromEntries(apps.map((a) => [a.id, Number(v[`g_${a.id}`] || 0)]).filter(([, n]) => n > 0));
+        const body = { name: v.name, description: v.description, priceCents: Math.round(Number(v.price) * 100), durationDays: Number(v.durationDays), grants, sort: Number(v.sort || 0), active: v.active };
+        return p ? api('PUT', `/api/admin/member-plans/${p.id}`, body) : api('POST', '/api/admin/member-plans', body);
+      }
+    });
+    if (ok) members();
+  };
+  const r = g.referral;
+  const rewardPlan = items.find((p) => p.id === r.planId);
+  const editReferral = async () => {
+    const ok = await openForm({
+      title: '邀请返利',
+      intro: '被邀请人第一笔在线支付到账时，给邀请人加会员天数（同一个被邀请人只奖励一次，手动确认收款不算）。',
+      fields: [
+        { name: 'planId', label: '奖励给哪个套餐', type: 'select', value: r.planId ?? '', options: [{ value: '', label: '不奖励' }, ...items.map((p) => ({ value: p.id, label: p.name }))] },
+        { name: 'rewardDays', label: '邀请人奖励天数', type: 'number', value: r.rewardDays, min: 0, step: 1 },
+        { name: 'inviteeDays', label: '被邀请人注册奖励天数', type: 'number', value: r.inviteeDays, min: 0, step: 1, hint: '0 表示不送；送的天数也按天折算点数' }
+      ],
+      onSubmit: (v) => api('PUT', '/api/admin/settings/referral', { planId: v.planId === '' ? null : Number(v.planId), rewardDays: Number(v.rewardDays || 0), inviteeDays: Number(v.inviteeDays || 0) })
+    });
+    if (ok) { toast('已保存'); members(); }
+  };
+  mount(main,
+    title('会员套餐', btn('新建套餐', () => edit(null), 'primary')),
+    h('p', { class: 'muted small' }, '一张会员覆盖多个网站应用：开通后立刻发第一期点数，之后每 30 天一期，直到到期。用户可以同时有几个套餐，权益叠加。用户在 /members 和账号中心购买。'),
+    table(['套餐', '价格', '天数', '每 30 天', '会员中', '状态', ''], items.map((p) => h('tr', {},
+      h('td', {}, p.name, p.description && h('div', { class: 'muted small' }, p.description)),
+      h('td', { class: 'num' }, money(p.priceCents)), h('td', { class: 'num' }, p.durationDays),
+      h('td', { class: 'small' }, p.grants.length ? p.grants.map((x) => h('div', {}, `${x.appName} ${x.points}`)) : '—'),
+      h('td', { class: 'num' }, p.activeMembers),
+      h('td', {}, p.active ? pill(['上架', 'ok']) : pill(['下架', ''])),
+      h('td', { class: 'actions' }, btn('编辑', () => edit(p))))), '还没有套餐'),
+    h('div', { class: 'card section' },
+      h('h2', {}, '邀请返利'),
+      h('dl', { class: 'kv' },
+        h('dt', {}, '奖励套餐'), h('dd', {}, rewardPlan ? rewardPlan.name : '不奖励'),
+        h('dt', {}, '邀请人'), h('dd', {}, rewardPlan && r.rewardDays ? `被邀请人第一笔在线支付后 +${r.rewardDays} 天` : '—'),
+        h('dt', {}, '被邀请人'), h('dd', {}, rewardPlan && r.inviteeDays ? `注册即送 ${r.inviteeDays} 天` : '—')),
+      h('div', { class: 'toolbar' }, btn('修改', editReferral, 'primary'))));
+}
+
+// ---------- 引流口令 ----------
+const rewardText = (x) => (x.rewardKind === 'points' ? `${x.appName || x.appId} ${x.points} 点` : `会员「${x.planName || x.planId}」${x.days} 天`);
+
+async function rewardFields(v = {}) {
+  const { items: plans } = await api('GET', '/api/admin/member-plans');
+  return [
+    { name: 'rewardKind', label: '奖励', type: 'select', value: v.rewardKind || 'points', options: [{ value: 'points', label: '某应用点数' }, { value: 'member', label: '会员天数' }] },
+    { name: 'appId', label: '应用', type: 'select', value: v.appId, options: appOptions((a) => a.kind === 'web'), when: (x) => x.rewardKind === 'points' },
+    { name: 'points', label: '点数', type: 'number', value: v.points || '', min: 1, step: 1, when: (x) => x.rewardKind === 'points' },
+    { name: 'planId', label: '会员套餐', type: 'select', value: v.planId, options: plans.map((p) => ({ value: p.id, label: p.name })), when: (x) => x.rewardKind === 'member' },
+    { name: 'days', label: '会员天数', type: 'number', value: v.days || '', min: 1, step: 1, when: (x) => x.rewardKind === 'member' }
+  ];
+}
+const rewardBody = (v) => (v.rewardKind === 'points'
+  ? { rewardKind: 'points', appId: v.appId, points: Number(v.points) }
+  : { rewardKind: 'member', planId: Number(v.planId), days: Number(v.days) });
+
+async function promos() {
+  const [{ items }, g, { items: plans }] = await Promise.all([api('GET', '/api/admin/promos'), api('GET', '/api/admin/growth-settings'), api('GET', '/api/admin/member-plans')]);
+  const edit = async (p) => {
+    const ok = await openForm({
+      title: p ? `编辑口令：${p.code}` : '新建引流口令',
+      intro: '多人共用一个口令，每人只能领一次。用户在账号中心「兑换码 / 口令」框里输入。',
+      fields: [
+        { name: 'code', label: '口令', value: p?.code, placeholder: '领资料', hint: '2-24 位字母、数字或汉字，不分大小写' },
+        { name: 'channel', label: '渠道', value: p?.channel, placeholder: 'xhs', hint: '小写字母数字；领口令的人没有来源渠道时记到这个渠道' },
+        ...await rewardFields(p || {}),
+        { name: 'maxUses', label: '总次数上限', type: 'number', value: p?.maxUses ?? '', min: 1, step: 1, hint: '留空不限' },
+        { name: 'expiresAt', label: '到期日', type: 'date', value: p?.expiresAt ? dt(p.expiresAt, false) : '', hint: '留空长期有效' },
+        { name: 'note', label: '备注', value: p?.note },
+        { name: 'active', label: '启用', type: 'checkbox', value: p ? p.active : true }
+      ],
+      onSubmit: (v) => {
+        const body = {
+          code: v.code, channel: v.channel, ...rewardBody(v), note: v.note, active: v.active,
+          maxUses: v.maxUses === '' ? null : Number(v.maxUses),
+          expiresAt: v.expiresAt ? new Date(`${v.expiresAt}T23:59:59+08:00`).toISOString() : null
+        };
+        return p ? api('PUT', `/api/admin/promos/${p.id}`, body) : api('POST', '/api/admin/promos', body);
+      }
+    });
+    if (ok) promos();
+  };
+  const d = g.promoDefaults;
+  const editDefaults = async () => {
+    const ok = await openForm({
+      title: '引流口令默认奖励',
+      intro: 'Publisher「引流口令」一键建码（运维接口）时按这个奖励建。',
+      fields: [
+        ...await rewardFields(d || {}),
+        { name: 'maxUses', label: '总次数上限', type: 'number', value: d?.maxUses ?? '', min: 1, step: 1, hint: '留空不限' },
+        { name: 'validDays', label: '有效天数', type: 'number', value: d?.validDays ?? '', min: 1, step: 1, hint: '从建码起算，留空长期有效' }
+      ],
+      onSubmit: (v) => api('PUT', '/api/admin/settings/promo-defaults', {
+        ...rewardBody(v), maxUses: v.maxUses === '' ? null : Number(v.maxUses), validDays: v.validDays === '' ? null : Number(v.validDays)
+      })
+    });
+    if (ok) { toast('已保存'); promos(); }
+  };
+  const status = (p) => {
+    if (!p.active) return pill(['已停用', '']);
+    if (p.expiresAt && new Date(p.expiresAt) <= new Date()) return pill(['已过期', 'warn']);
+    if (p.maxUses && p.uses >= p.maxUses) return pill(['已领完', 'warn']);
+    return pill(['启用', 'ok']);
+  };
+  mount(main,
+    title('引流口令', btn('新建口令', () => edit(null), 'primary')),
+    h('p', { class: 'muted small' }, '在文章、视频、主页简介里放口令，用户在账号中心兑换框输入领取。配合 /go/<渠道>?to=/members 的链接可以按渠道看注册和收入（「渠道」页）。'),
+    table(['口令', '渠道', '奖励', '已领 / 上限', '到期', '状态', ''], items.map((p) => h('tr', {},
+      h('td', { class: 'mono' }, p.code, p.note && h('div', { class: 'muted small' }, p.note)),
+      h('td', {}, p.channel || '—'), h('td', {}, rewardText(p)),
+      h('td', { class: 'num' }, `${p.uses} / ${p.maxUses ?? '不限'}`),
+      h('td', { class: 'num' }, p.expiresAt ? dt(p.expiresAt, false) : '长期'),
+      h('td', {}, status(p)),
+      h('td', { class: 'actions' },
+        btn('编辑', () => edit(p)),
+        p.uses === 0 && btn('删除', async () => {
+          if (!await confirmAction({ title: `删除口令「${p.code}」？`, message: '还没人领过，可以删除。', confirmText: '删除', danger: true })) return;
+          await api('DELETE', `/api/admin/promos/${p.id}`);
+          promos();
+        }, 'danger')))), '还没有口令'),
+    h('div', { class: 'card section' },
+      h('div', { class: 'section-head' }, h('h2', {}, '默认奖励'), d ? pill(['已设置', 'ok']) : pill(['未设置', 'warn'])),
+      h('p', { class: 'muted small' }, 'Publisher 一键建口令时用。'),
+      h('dl', { class: 'kv' },
+        h('dt', {}, '奖励'), h('dd', {}, d ? rewardText({ ...d, appName: appsCache.find((a) => a.id === d.appId)?.name, planName: plans.find((x) => x.id === d.planId)?.name }) : '—'),
+        h('dt', {}, '次数上限'), h('dd', {}, d ? (d.maxUses ?? '不限') : '—'),
+        h('dt', {}, '有效期'), h('dd', {}, d ? (d.validDays ? `${d.validDays} 天` : '长期') : '—')),
+      h('div', { class: 'toolbar' }, btn('修改', editDefaults, 'primary'))));
+}
+
+// ---------- 渠道 ----------
+async function channels() {
+  const { items } = await api('GET', '/api/admin/channels');
+  const pair = (a, b, fmt = (x) => x) => h('td', { class: 'num' }, fmt(a), h('span', { class: 'muted' }, ` / ${fmt(b)}`));
+  mount(main,
+    title('渠道'),
+    h('p', { class: 'muted small' }, '用户按注册时的来源渠道归属（/go/<渠道> 链接记的，或领口令时补的）。收入只算在线支付到账。每格是「近 7 天 / 近 30 天」。'),
+    table(['渠道', '注册', '口令领取', '付费人数', '收入'], items.map((c) => h('tr', {},
+      h('td', { class: 'mono' }, c.channel),
+      pair(c.signups7, c.signups30), pair(c.promoUses7, c.promoUses30), pair(c.payers7, c.payers30), pair(c.revenue7Cents, c.revenue30Cents, money))), '还没有渠道数据'),
+    h('div', { class: 'card section' },
+      h('h2', {}, '导流链接'),
+      h('p', { class: 'small' }, '在内容里放：', h('span', { class: 'mono' }, `${location.origin}/go/xhs?to=/members`)),
+      h('p', { class: 'muted small' }, '渠道名用小写字母、数字、横线；to 只能是本站路径（默认 /members），比如 /publisher。来源记 30 天。')));
 }
 
 // ---------- 日志 ----------
@@ -620,7 +849,7 @@ async function audit() {
       h('td', { class: 'mono small' }, a.ip)))));
 }
 
-const VIEWS = { overview, users, orders, products, redeem, licenses, apps, settings, audit };
+const VIEWS = { overview, users, orders, products, redeem, licenses, members, promos, channels, apps, settings, audit };
 
 async function route() {
   const name = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : 'overview';

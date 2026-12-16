@@ -44,7 +44,7 @@ export function createProducts({ db, apps, now }) {
 
   function clean(input, old) {
     const appId = String(input.appId ?? old?.app_id ?? '');
-    if (!apps.get(appId)) throw badRequest('请选择应用');
+    if (!apps.get(appId) || appId === 'member') throw badRequest('请选择应用');
     const kind = input.kind ?? old?.kind;
     const grant = cleanGrant({ ...(old && fromRow(old)), ...input }, kind);
     const name = String(input.name ?? old?.name ?? '').trim().slice(0, 40);

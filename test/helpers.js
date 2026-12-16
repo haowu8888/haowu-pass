@@ -28,10 +28,10 @@ export async function startTestServer({ fetchImpl } = {}) {
 }
 
 export function createClient(base) {
-  let cookie = '';
+  const jar = new Map();
   async function request(method, path, { body, headers = {}, form, redirect = 'manual' } = {}) {
     const h = { Origin: ORIGIN, ...headers };
-    if (cookie) h.Cookie = cookie;
+    if (jar.size) h.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
     let payload;
     if (form) {
       h['Content-Type'] = 'application/x-www-form-urlencoded';
@@ -41,10 +41,12 @@ export function createClient(base) {
       payload = JSON.stringify(body);
     }
     const res = await fetch(base + path, { method, headers: h, body: payload, redirect });
-    const set = res.headers.get('set-cookie');
-    if (set) {
-      const value = set.split(';')[0];
-      cookie = value.endsWith('=') ? '' : value;
+    for (const set of res.headers.getSetCookie()) {
+      const pair = set.split(';')[0];
+      const i = pair.indexOf('=');
+      const [name, value] = [pair.slice(0, i), pair.slice(i + 1)];
+      if (value) jar.set(name, value);
+      else jar.delete(name);
     }
     const type = res.headers.get('content-type') || '';
     const data = type.includes('json') ? await res.json() : await res.text();
@@ -52,9 +54,11 @@ export function createClient(base) {
   }
   return {
     request,
+    cookies: jar,
     get: (p, o) => request('GET', p, o),
     post: (p, body, o = {}) => request('POST', p, { ...o, body }),
-    put: (p, body, o = {}) => request('PUT', p, { ...o, body })
+    put: (p, body, o = {}) => request('PUT', p, { ...o, body }),
+    del: (p, o = {}) => request('DELETE', p, o)
   };
 }
 

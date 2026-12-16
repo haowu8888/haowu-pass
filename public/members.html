@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>通用会员 · Haowu 通行证</title>
+<meta name="description" content="一张会员，Haowu 旗下网站一起用：每 30 天自动发各应用的点数，可以同时开几个套餐。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Haowu 通用会员">
+<meta property="og:description" content="一张会员，旗下网站一起用：每 30 天自动发各应用的点数。">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/members.js"></script>
+</head>
+<body class="site">
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="/members"><span class="seal">通</span><span class="site-name">Haowu 通行证</span></a>
+    <nav class="site-nav" aria-label="站点">
+      <a href="/members" aria-current="page">会员</a>
+      <a href="/publisher">Publisher</a>
+    </nav>
+    <a class="btn small" href="/login?next=%2Fmembers" id="acct">登录</a>
+  </div>
+</header>
+<main class="site-main">
+  <section class="m-hero">
+    <div class="copy">
+      <p class="eyebrow">HAOWU 通用会员</p>
+      <h1>一张会员，<br><em>旗下网站</em>一起用</h1>
+      <p class="lead">开通后马上到账第一期点数，之后每 30 天自动再发一期，直到到期。可以同时开几个套餐，权益叠加。</p>
+      <div class="row">
+        <a class="btn primary large" href="#plans">选套餐</a>
+        <a class="btn large" href="#invite">邀请好友</a>
+      </div>
+    </div>
+    <div class="m-pass" aria-hidden="true">
+      <div class="top"><span>MEMBER PASS</span><span class="seal">通</span></div>
+      <div class="title">Haowu 通用会员</div>
+      <div class="apps" id="pass-apps"></div>
+      <div class="perf"></div>
+      <div class="bottom"><span>每 30 天发一期</span><strong id="pass-no">No. 0001</strong></div>
+    </div>
+  </section>
+
+  <section class="m-plans" id="plans">
+    <div class="head"><h2>会员套餐</h2><span class="muted small" id="pay-note"></span></div>
+    <div class="plan-grid" id="plan-grid"><p class="muted">加载中…</p></div>
+  </section>
+
+  <section>
+    <h2 class="m-section-title">点数怎么发</h2>
+    <div class="m-steps">
+      <div><strong>付款后立刻到账</strong><p>第一期点数马上进各应用的余额，在对应网站直接能用。</p></div>
+      <div><strong>每 30 天再发一期</strong><p>按开通时间每 30 天发一次，直到到期。最后不足 30 天的一期按天折算。</p></div>
+      <div><strong>续费接着算</strong><p>没到期就续，从原到期日往后加；过期了再开，从当天重新算。</p></div>
+    </div>
+  </section>
+
+  <section class="m-invite" id="invite">
+    <div>
+      <h2>邀请好友</h2>
+      <p id="invite-rule">好友用你的链接注册，记在你名下。</p>
+    </div>
+    <div class="box" id="invite-box">
+      <a class="btn primary" href="/login?next=%2Fmembers%23invite">登录后拿邀请链接</a>
+    </div>
+  </section>
+
+  <section>
+    <h2 class="m-section-title">常见问题</h2>
+    <div class="faq">
+      <details><summary>点数用在哪？</summary><p>每个套餐写明了给哪些应用发多少点。点数进你在通行证的余额，登录对应网站（同一个通行证账号）就能用。</p></details>
+      <details><summary>能同时买几个套餐吗？</summary><p>可以。不同套餐各算各的到期日，点数分别发，权益叠加。同一个套餐再买就是续期。</p></details>
+      <details><summary>没开在线支付怎么买？</summary><p>可以买会员兑换码，在账号中心「兑换码 / 口令」里兑换，效果和在线购买一样。</p></details>
+    </div>
+  </section>
+</main>
+<footer class="site-foot"><div class="inner">Haowu 通行证 · 一个账号通用于 Haowu 旗下所有产品</div></footer>
+</body>
+</html>

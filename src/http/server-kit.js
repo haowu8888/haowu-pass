@@ -9,6 +9,8 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8'
 };
@@ -29,7 +31,13 @@ export function createRouter() {
         pathMatched = true;
         if (r.method !== method && !(r.method === 'GET' && method === 'HEAD')) continue;
         const params = {};
-        r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+        r.keys.forEach((k, i) => {
+          try {
+            params[k] = decodeURIComponent(m[i + 1]);
+          } catch {
+            throw badRequest('地址不对');
+          }
+        });
         return { route: r, params };
       }
       return pathMatched ? { methodNotAllowed: true } : null;
@@ -102,7 +110,9 @@ export function readCookie(req, name) {
 export function setCookie(res, name, value, { maxAgeSec, secure }) {
   const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAgeSec}`];
   if (secure) parts.push('Secure');
-  res.setHeader('Set-Cookie', parts.join('; '));
+  // 同一个响应可能设多个 Cookie（登录会话 + 清掉邀请来源），追加而不是覆盖
+  const prev = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', [...(prev ? [].concat(prev) : []), parts.join('; ')]);
 }
 
 /** 取客户端 IP：只信任 trustProxy 层反向代理追加的 X-Forwarded-For */

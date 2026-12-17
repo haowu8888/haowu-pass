@@ -377,3 +377,20 @@ test('后台：手动给用户充值（点数与商品）和代用兑换码', as
     'admin.wallet.recharge'
   ]);
 });
+
+test('静态资源：页面里的脚本带版本号可长缓存，ETag 命中回 304', async (t) => {
+  const s = await startTestServer();
+  t.after(() => s.close());
+  const c = s.client();
+  const page = await c.get('/');
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const v = page.data.match(/\/assets\/account\.js\?v=(\w+)/)?.[1];
+  assert.ok(v, '页面里的脚本带版本号');
+  const js = await c.get(`/assets/account.js?v=${v}`);
+  assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.match(js.data, new RegExp(`from '\\./ui\\.js\\?v=${v}'`), '脚本里的 import 也带版本号');
+  assert.equal(Number(js.headers.get('content-length')), Buffer.byteLength(js.data));
+  assert.equal((await c.get('/assets/account.js?v=old')).headers.get('cache-control'), 'public, max-age=300');
+  const again = await c.get(`/assets/style.css?v=${v}`, { headers: { 'If-None-Match': (await c.get(`/assets/style.css?v=${v}`)).headers.get('etag') } });
+  assert.equal(again.status, 304);
+});

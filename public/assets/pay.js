@@ -1,6 +1,5 @@
 // 账号中心和会员页共用的付款流程：选付款方式 → 跳支付页或弹扫码框 → 轮询到账
 import { api, h, money, openForm, run, toast } from './ui.js';
-import { qrSvgDataUrl } from './qr.js';
 
 export const METHOD_LABEL = { alipay: '支付宝', wechat: '微信支付' };
 
@@ -37,10 +36,13 @@ export function showQrPay({ order, method, qrCode, onPaid }) {
       checking = false;
     }
   };
+  // 二维码生成脚本只在扫码付款时才加载，首屏少一个请求
+  const qrImg = h('img', { class: 'qr', alt: `${label}收款二维码` });
+  import('./qr.js').then((m) => { qrImg.src = m.qrSvgDataUrl(qrCode); }).catch(() => toast('二维码加载失败，请刷新重试', 'error'));
   const dialog = h('dialog', { class: 'dialog qr-dialog' },
     h('h2', {}, `${label}扫码付款`),
     h('p', { class: 'muted small' }, `${order.name} · `, h('strong', {}, money(order.amountCents))),
-    h('div', { class: 'qr-wrap' }, h('img', { class: 'qr', src: qrSvgDataUrl(qrCode), alt: `${label}收款二维码` })),
+    h('div', { class: 'qr-wrap' }, qrImg),
     h('p', { class: 'muted small' }, `请打开${label}扫一扫完成付款，付款后自动到账`),
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, '关闭'),

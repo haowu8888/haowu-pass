@@ -1,4 +1,5 @@
-import { createReadStream, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, sep } from 'node:path';
 import { AppError, badRequest } from '../shared/errors.js';
 
@@ -139,8 +140,47 @@ export function securityHeaders(res) {
   ].join('; '));
 }
 
+/**
+ * 资源版本号：public/assets 下所有文件内容的哈希，进程内算一次（文件只在部署时变）。
+ * HTML 和 JS 里的 /assets/x、./x.js 引用都加上 ?v=版本号，带对版本号的请求可以长缓存，
+ * 回访不用再问服务器；每次部署版本号变，自然拿到新文件。
+ */
+const assetVersions = new Map();
+function assetVersion(publicDir) {
+  if (!assetVersions.has(publicDir)) {
+    const hash = createHash('sha256');
+    const walk = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const f = join(dir, e.name);
+        if (e.isDirectory()) walk(f);
+        else hash.update(e.name).update(readFileSync(f));
+      }
+    };
+    try {
+      walk(join(publicDir, 'assets'));
+    } catch {
+      hash.update(String(Date.now()));
+    }
+    assetVersions.set(publicDir, hash.digest('hex').slice(0, 10));
+  }
+  return assetVersions.get(publicDir);
+}
+
+const rewritten = new Map();
+function versionedText(file, ext, mtimeMs, v) {
+  const key = `${file}|${mtimeMs}|${v}`;
+  if (!rewritten.has(key)) {
+    let text = readFileSync(file, 'utf8');
+    text = ext === '.html'
+      ? text.replace(/(["'])\/assets\/([^"'?#]+\.(?:js|css|svg))\1/g, `$1/assets/$2?v=${v}$1`)
+      : text.replace(/(\bfrom\s*|\bimport\s*\(\s*)(["'])(\.\/[^"'?#]+\.js)\2/g, `$1$2$3?v=${v}$2`);
+    rewritten.set(key, Buffer.from(text));
+  }
+  return rewritten.get(key);
+}
+
 /** 静态文件；/、/admin、/login 这类无扩展名路径映射到同名 .html */
-export function serveStatic(req, res, publicDir, pathname) {
+export function serveStatic(req, res, publicDir, pathname, query = '') {
   let rel = pathname === '/' ? '/index.html' : pathname;
   if (!extname(rel)) rel += '.html';
   const file = normalize(join(publicDir, rel));
@@ -153,12 +193,22 @@ export function serveStatic(req, res, publicDir, pathname) {
   }
   if (!stat.isFile()) return false;
   const ext = extname(file);
-  res.writeHead(200, {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Content-Length': stat.size,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300'
-  });
+  const v = assetVersion(publicDir);
+  const body = ext === '.html' || ext === '.js' ? versionedText(file, ext, stat.mtimeMs, v) : null;
+  const etag = `"${v}-${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+  const pinned = new URLSearchParams(query).get('v') === v;
+  res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', ext === '.html' ? 'no-cache' : pinned ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304);
+    res.end();
+    return true;
+  }
+  res.setHeader('Content-Length', body ? body.length : stat.size);
+  res.writeHead(200);
   if (req.method === 'HEAD') res.end();
+  else if (body) res.end(body);
   else createReadStream(file).pipe(res);
   return true;
 }

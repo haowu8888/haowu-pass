@@ -23,8 +23,13 @@ async function loadApps() {
 }
 
 // ---------- 概览 ----------
+// 首屏是概览时，概览数据和登录信息、应用列表一起请求，不用等它们回来再发
+let summaryPrefetch = null;
+
 async function overview() {
-  const s = await api('GET', '/api/admin/summary');
+  const early = summaryPrefetch;
+  summaryPrefetch = null;
+  const s = await (early || api('GET', '/api/admin/summary'));
   const stat = (label, value, sub, cls = '') => h('div', { class: `card stat ${cls}` }, h('span', { class: 'label' }, label), h('span', { class: 'value' }, value), sub && h('span', { class: 'sub' }, sub));
   const days = [];
   for (let i = 29; i >= 0; i -= 1) {
@@ -934,6 +939,10 @@ async function route() {
 }
 
 (async () => {
+  if (!(location.hash.slice(1) in VIEWS) || location.hash === '#overview') {
+    summaryPrefetch = api('GET', '/api/admin/summary');
+    summaryPrefetch.catch(() => {});
+  }
   try {
     const [me, cfg] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/config'), loadApps()]);
     if (me.user.role !== 'admin') {

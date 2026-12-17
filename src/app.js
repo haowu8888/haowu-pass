@@ -692,7 +692,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
       const found = router.match(req.method, url.pathname);
       if (!found) {
         if (req.method === 'GET' || req.method === 'HEAD') {
-          if (!url.pathname.startsWith('/api/') && serveStatic(req, res, PUBLIC_DIR, url.pathname)) return;
+          if (!url.pathname.startsWith('/api/') && serveStatic(req, res, PUBLIC_DIR, url.pathname, url.search)) return;
         }
         throw notFound(url.pathname.startsWith('/api/') ? '接口不存在' : '页面不存在');
       }

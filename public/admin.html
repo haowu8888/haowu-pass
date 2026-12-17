@@ -4,34 +4,51 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>后台 · Haowu 通行证</title>
+<meta name="theme-color" content="#f5f4f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1212" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/admin.js"></script>
 </head>
-<body>
-<header class="topbar">
-  <div class="inner wide">
-    <a class="brand" href="/admin"><span class="seal">通</span><span class="site-name">Haowu 通行证</span><span class="pill stamp">后台</span></a>
-    <span class="who" id="who"></span>
-    <a class="btn small" href="/">账号中心</a>
+<body class="admin-body">
+<div class="shell" id="shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="/admin"><span class="seal">通</span><span class="site-name">Haowu 通行证</span><span class="pill stamp plain">后台</span></a>
+    <nav id="nav" aria-label="后台分栏">
+      <div class="group">
+        <span class="group-title">经营</span>
+        <a href="#overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4h6v4h-6zM4 20h6v-3H4z"/></svg>概览</a>
+        <a href="#orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>订单</a>
+        <a href="#users"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c.8-3.4 3.2-5 6-5s5.2 1.6 6 5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.6.6 2.6 2.2 3 5"/></svg>用户</a>
+        <a href="#channels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="M8 15l4-4 3 3 5-6"/></svg>渠道</a>
+      </div>
+      <div class="group">
+        <span class="group-title">商品与权益</span>
+        <a href="#products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/></svg>商品</a>
+        <a href="#members"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg>会员套餐</a>
+        <a href="#redeem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>兑换码</a>
+        <a href="#promos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l6 4V6L7 10z"/><path d="M17 9a4 4 0 0 1 0 6"/></svg>引流口令</a>
+        <a href="#licenses"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>授权</a>
+      </div>
+      <div class="group">
+        <span class="group-title">系统</span>
+        <a href="#apps"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13v7M13 16.5h7"/></svg>应用</a>
+        <a href="#settings"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></svg>收款与邮件</a>
+        <a href="#audit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>操作日志</a>
+      </div>
+    </nav>
+    <div class="side-foot">Haowu 通行证 · 管理后台</div>
+  </aside>
+  <div class="side-backdrop" id="side-backdrop"></div>
+  <div class="admin-area">
+    <header class="admin-top">
+      <button class="btn small menu-btn" type="button" id="menu-btn" aria-label="打开菜单" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="crumb"><span class="root">后台</span><span class="sep" aria-hidden="true">/</span><strong id="crumb">概览</strong></div>
+      <span class="who" id="who"></span>
+      <a class="btn small" href="/">账号中心</a>
+    </header>
+    <main id="main"><p class="muted">加载中…</p></main>
   </div>
-</header>
-<div class="admin">
-  <nav id="nav" aria-label="后台分栏">
-    <a href="#overview">概览</a>
-    <a href="#users">用户</a>
-    <a href="#orders">订单</a>
-    <a href="#products">商品</a>
-    <a href="#redeem">兑换码</a>
-    <a href="#licenses">授权</a>
-    <a href="#members">会员套餐</a>
-    <a href="#promos">引流口令</a>
-    <a href="#channels">渠道</a>
-    <a href="#apps">应用</a>
-    <a href="#settings">收款与邮件</a>
-    <a href="#audit">操作日志</a>
-  </nav>
-  <main id="main"><p class="muted">加载中…</p></main>
 </div>
 </body>
 </html>

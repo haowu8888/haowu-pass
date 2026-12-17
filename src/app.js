@@ -153,7 +153,7 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
       code,
       url: inviteUrl(code),
       ...growth.inviteStats(ctx.user.id),
-      reward: { appName: cfg.appName, pointsName: cfg.pointsName, rewardPoints: cfg.rewardPoints, inviteePoints: cfg.inviteePoints }
+      reward: cfg
     };
   }, USER);
 

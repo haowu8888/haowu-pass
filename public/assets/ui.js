@@ -52,6 +52,37 @@ export function toast(message, kind = 'ok') {
   setTimeout(() => el.remove(), kind === 'error' ? 6000 : 3500);
 }
 
+/**
+ * 数据表格。head 是列名数组，rows 是 <tr> 数组；每个单元格带 data-label，
+ * 窄屏下（.stack）每行变成一张卡片，列名显示在左边，页面不会横向滚动。
+ */
+export function dataTable(head, rows, { empty = '暂无数据', stack = true, cls = '' } = {}) {
+  const list = rows.flat(Infinity).filter(Boolean);
+  for (const tr of list) {
+    [...tr.children].forEach((td, i) => {
+      if (td.dataset.label === undefined && head[i]) td.dataset.label = head[i];
+      // 内容包一层，窄屏两栏（列名 | 内容）时多段内容不会被拆到列名那一栏
+      if (stack && !td.classList.contains('actions') && td.childNodes.length) td.replaceChildren(h('div', { class: 'cell' }, ...td.childNodes));
+    });
+  }
+  return h('div', { class: `table-wrap${stack ? ' stack' : ''}${cls ? ` ${cls}` : ''}` }, h('table', {},
+    h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, c)))),
+    h('tbody', {}, list.length ? list : h('tr', {}, h('td', { colspan: head.length, class: 'empty' }, empty)))));
+}
+
+/** [{ appName, points, pointsName }] → 「智写无忧 50 积分、显影 30 点」 */
+export function pointsText(list) {
+  return (list || []).map((x) => `${x.appName} ${x.points} ${x.pointsName}`).join('、');
+}
+
+/** 邀请规则文案：reward 给邀请人，invitee 给被邀请人，都按网站应用列 */
+export function inviteRuleText(cfg) {
+  const parts = [];
+  if (cfg?.reward?.length) parts.push(`好友第一次在线付款后，你得 ${pointsText(cfg.reward)}`);
+  if (cfg?.invitee?.length) parts.push(`好友注册就送 ${pointsText(cfg.invitee)}`);
+  return parts.length ? `好友用你的链接注册：${parts.join('；')}。每位好友奖励一次。` : '好友用你的链接注册后会记在你名下。';
+}
+
 export function money(cents) {
   return `¥${(Number(cents) / 100).toFixed(2)}`;
 }
@@ -81,7 +112,8 @@ export async function copy(text) {
 }
 
 /**
- * 表单弹窗。fields: [{ name, label, type: text|number|password|email|select|checkbox|textarea|checks, value, options, hint, placeholder, required }]
+ * 表单弹窗。fields: [{ name, label, type: text|number|password|email|select|checkbox|textarea|checks, value, options, hint, placeholder, required, half }]
+ * half: true 的字段宽屏时两个并排一行。
  * onSubmit(values) 抛错时弹窗不关、显示错误；返回 true 关闭。
  */
 export function openForm({ title, intro, fields, submitText = '保存', danger = false, onSubmit }) {
@@ -106,7 +138,7 @@ export function openForm({ title, intro, fields, submitText = '保存', danger =
       } else {
         input = h('input', { id, name: f.name, type: f.type || 'text', value: f.value ?? '', placeholder: f.placeholder, required: f.required, autocomplete: f.autocomplete || 'off', step: f.step, min: f.min });
       }
-      row ||= h('div', { class: 'field' }, h('label', { for: id }, f.label), input, f.hint && h('small', {}, f.hint));
+      row ||= h('div', { class: `field${f.half ? ' half' : ''}` }, h('label', { for: id }, f.label), input, f.hint && h('small', {}, f.hint));
       return { field: f, input, row };
     });
     const readValues = (includeHidden = false) => {

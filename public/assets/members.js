@@ -1,4 +1,4 @@
-import { api, copy, dt, h, money, mount, toast } from './ui.js';
+import { api, copy, dt, h, inviteRuleText, money, mount, pointsText, toast } from './ui.js';
 import { startPay } from './pay.js';
 
 const grid = document.getElementById('plan-grid');
@@ -76,29 +76,19 @@ function renderPlans() {
     : '在线支付暂未开通，可以买兑换码';
 }
 
-function inviteRule(r) {
-  const parts = [];
-  if (r.rewardPoints > 0) parts.push(`好友第一次在线付款后，你得 ${r.rewardPoints} ${r.pointsName}（${r.appName}）`);
-  if (r.inviteePoints > 0) parts.push(`好友注册就送 ${r.inviteePoints} ${r.pointsName}（${r.appName}）`);
-  return parts.length ? `好友用你的链接注册：${parts.join('；')}。每位好友奖励一次。` : '好友用你的链接注册后会记在你名下。';
-}
-
-const rewardedText = (inv) => inv.rewardedPoints.length
-  ? inv.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、')
-  : '';
-
 function renderInvite() {
   const box = document.getElementById('invite-box');
   const inv = state.invite;
   if (!inv) return;
-  document.getElementById('invite-rule').textContent = inviteRule(inv.reward);
+  document.getElementById('invite-rule').textContent = inviteRuleText(inv.reward);
   mount(box,
     h('div', { class: 'link' },
       h('input', { value: inv.url, readonly: true, 'aria-label': '我的邀请链接', onfocus: (e) => e.currentTarget.select() }),
       h('button', { class: 'btn primary', type: 'button', onclick: () => copy(inv.url) }, '复制')),
     h('div', { class: 'stats' },
-      h('span', {}, h('strong', {}, inv.invited), '已邀请'),
-      h('span', {}, h('strong', {}, inv.rewardedPoints.reduce((n, x) => n + x.points, 0)), '获得奖励点数')));
+      h('span', {}, h('strong', {}, inv.invited), '已邀请（人）'),
+      h('span', {}, h('strong', {}, inv.rewardedCount), '已获奖励（次）')),
+    inv.rewardedPoints.length > 0 && h('p', { class: 'small' }, `共获得 ${pointsText(inv.rewardedPoints)}`));
 }
 
 async function buy(button, p) {

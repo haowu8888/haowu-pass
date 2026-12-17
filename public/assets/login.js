@@ -14,6 +14,11 @@ let mode = params.get('mode') === 'register' ? 'register' : 'login';
 let mailEnabled = false;
 
 const LABELS = { login: '登录', register: '注册', reset: '重设密码' };
+const HEADS = {
+  login: ['欢迎回来', '登录你的 Haowu 通行证'],
+  register: ['注册通行证', '一个账号，旗下网站和软件都能用'],
+  reset: ['找回密码', '用邮箱验证码重设密码']
+};
 
 function render() {
   tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === mode)));
@@ -25,6 +30,8 @@ function render() {
   document.getElementById('password-label').textContent = mode === 'reset' ? '新密码' : '密码';
   document.getElementById('password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
   submit.textContent = LABELS[mode];
+  document.getElementById('auth-title').textContent = HEADS[mode][0];
+  document.getElementById('auth-sub').textContent = HEADS[mode][1];
   errorBox.hidden = true;
 }
 
@@ -99,6 +106,7 @@ form.addEventListener('submit', async (e) => {
     const cfg = await api('GET', '/api/config');
     mailEnabled = cfg.mailEnabled;
     document.getElementById('site-name').textContent = cfg.siteName;
+    document.querySelectorAll('.site-name').forEach((el) => { el.textContent = cfg.siteName; });
     document.title = `登录 · ${cfg.siteName}`;
     tabs.find((t) => t.dataset.tab === 'reset').hidden = !mailEnabled;
   } catch {

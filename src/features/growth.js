@@ -62,18 +62,17 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
   const promoSelect = `SELECT p.*, a.name AS app_name, a.points_name, mp.name AS plan_name FROM promos p
     LEFT JOIN apps a ON a.id = p.app_id LEFT JOIN member_plans mp ON mp.id = p.plan_id`;
   const getPromo = (id) => db.prepare(`${promoSelect} WHERE p.id = ?`).get(id) || null;
-  // 邀请奖励发某个网站应用的点数；旧的会员天数设置（planId/rewardDays/inviteeDays）不再用
+  // 邀请奖励按网站应用分别发点数：reward 给邀请人、invitee 给被邀请人，都是 { 应用ID: 点数 }。
+  // 2026-12-16 前的单个应用（appId/rewardPoints/inviteePoints）当成只有这一个应用。
   const referralSettings = () => {
     const v = settings.get('referral', {});
-    const app = v.appId ? apps.get(v.appId) : null;
-    const ok = app && app.kind === 'web' && app.active;
-    return {
-      appId: ok ? app.id : null,
-      appName: ok ? app.name : null,
-      pointsName: ok ? app.points_name : null,
-      rewardPoints: ok ? (v.rewardPoints ?? 0) : 0,
-      inviteePoints: ok ? (v.inviteePoints ?? 0) : 0
-    };
+    const legacy = (points) => (v.appId && points ? { [v.appId]: points } : {});
+    const list = (map) => Object.entries(map || {}).flatMap(([appId, points]) => {
+      const app = apps.get(appId);
+      return app && app.kind === 'web' && app.active && appId !== MEMBER_APP_ID && points > 0
+        ? [{ appId, appName: app.name, pointsName: app.points_name, points }] : [];
+    });
+    return { reward: list(v.reward ?? legacy(v.rewardPoints)), invitee: list(v.invitee ?? legacy(v.inviteePoints)) };
   };
   const promoDefaults = () => settings.get('promoDefaults', null);
 
@@ -140,17 +139,20 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
     promoDefaults,
 
     saveReferralSettings(input) {
-      const appId = input.appId ? String(input.appId) : null;
-      const app = appId ? apps.get(appId) : null;
-      if (appId && (!app || app.kind !== 'web' || appId === MEMBER_APP_ID)) throw badRequest('请选择网站类应用');
-      const int = (v, label) => {
-        const n = Number(v ?? 0);
-        if (!Number.isInteger(n) || n < 0 || n > 1_000_000) throw badRequest(`${label}应为非负整数`);
-        return n;
+      const clean = (map, label) => {
+        if (map === undefined || map === null) return {};
+        if (typeof map !== 'object' || Array.isArray(map)) throw badRequest(`${label}应为 { 应用ID: 点数 }`);
+        const out = {};
+        for (const [appId, raw] of Object.entries(map)) {
+          const app = apps.get(appId);
+          if (!app || app.kind !== 'web' || appId === MEMBER_APP_ID) throw badRequest(`${label}里的应用不对：${appId}（只能是网站类应用）`);
+          const n = Number(raw || 0);
+          if (!Number.isInteger(n) || n < 0 || n > 1_000_000) throw badRequest(`${label}：${app.name} 的点数应为非负整数`);
+          if (n > 0) out[appId] = n;
+        }
+        return out;
       };
-      const v = { appId, rewardPoints: int(input.rewardPoints, '邀请人奖励点数'), inviteePoints: int(input.inviteePoints, '被邀请人奖励点数') };
-      if ((v.rewardPoints || v.inviteePoints) && !appId) throw badRequest('设置了奖励点数，请选择发到哪个应用');
-      settings.set('referral', v);
+      settings.set('referral', { reward: clean(input.reward, '邀请人奖励'), invitee: clean(input.invitee, '被邀请人奖励') });
       return referralSettings();
     },
 
@@ -184,9 +186,11 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
 
     inviteStats(userId) {
       const invited = db.prepare('SELECT COUNT(*) AS n FROM users WHERE referred_by = ?').get(userId).n;
-      const rewards = db.prepare(`SELECT r.app_id AS appId, a.name AS appName, a.points_name AS pointsName, COUNT(*) AS n, SUM(r.points) AS points
-        FROM referral_rewards r JOIN apps a ON a.id = r.app_id WHERE r.referrer_id = ? AND r.points > 0 GROUP BY r.app_id`).all(userId);
-      return { invited, rewardedCount: rewards.reduce((n, r) => n + r.n, 0), rewardedPoints: rewards.map(({ n, ...r }) => r) };
+      const rewardedCount = db.prepare('SELECT COUNT(*) AS n FROM referral_rewards WHERE referrer_id = ? AND points > 0').get(userId).n;
+      // 发了哪些点数看流水（一个被邀请人可能给几个应用各发一笔）
+      const rewardedPoints = db.prepare(`SELECT l.app_id AS appId, a.name AS appName, a.points_name AS pointsName, SUM(l.delta) AS points
+        FROM ledger l JOIN apps a ON a.id = l.app_id WHERE l.user_id = ? AND l.idem_key LIKE 'referral:%' GROUP BY l.app_id ORDER BY a.created_at, a.rowid`).all(userId);
+      return { invited, rewardedCount, rewardedPoints };
     },
 
     /** 注册后：记邀请人和来源渠道，按设置给被邀请人发注册奖励 */
@@ -197,8 +201,10 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
       const referredBy = referrer && referrer.id !== userId ? referrer.id : null;
       db.prepare('UPDATE users SET referred_by = ?, signup_source = ? WHERE id = ?').run(referredBy, channel, userId);
       const cfg = referralSettings();
-      if (referredBy && cfg.inviteePoints > 0) {
-        wallet.change({ userId, appId: cfg.appId, delta: cfg.inviteePoints, type: 'grant', idemKey: `invitee:${userId}`, ref: `invite:${referredBy}`, note: '受邀注册奖励' });
+      if (referredBy) {
+        for (const g of cfg.invitee) {
+          wallet.change({ userId, appId: g.appId, delta: g.points, type: 'grant', idemKey: `invitee:${userId}:${g.appId}`, ref: `invite:${referredBy}`, note: '受邀注册奖励' });
+        }
       }
       return { referredBy, channel };
     },
@@ -214,14 +220,17 @@ export function createGrowth({ db, apps, wallet, memberships, settings, now }) {
       const online = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status = 'paid' AND channel != 'manual'").get(user.id).n;
       if (online !== 1) return null;
       const cfg = referralSettings();
-      const points = cfg.rewardPoints;
-      const r = db.prepare('INSERT OR IGNORE INTO referral_rewards (invitee_id, referrer_id, order_no, plan_id, days, app_id, points, created_at) VALUES (?, ?, ?, NULL, 0, ?, ?, ?)')
-        .run(user.id, user.referred_by, order.order_no, points ? cfg.appId : null, points, iso());
-      if (r.changes !== 1 || !points) return null;
+      const total = cfg.reward.reduce((n, g) => n + g.points, 0);
+      // referral_rewards 只是「这个被邀请人奖励过了」的记号，points 记总数；明细在流水里
+      const r = db.prepare('INSERT OR IGNORE INTO referral_rewards (invitee_id, referrer_id, order_no, plan_id, days, app_id, points, created_at) VALUES (?, ?, ?, NULL, 0, NULL, ?, ?)')
+        .run(user.id, user.referred_by, order.order_no, total, iso());
+      if (r.changes !== 1 || !total) return null;
       const referrer = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'active'").get(user.referred_by);
       if (!referrer) return null;
-      wallet.change({ userId: referrer.id, appId: cfg.appId, delta: points, type: 'grant', idemKey: `referral:${user.id}`, ref: `invite:${user.id}`, note: '邀请奖励' });
-      return { referrerId: referrer.id, appId: cfg.appId, points };
+      for (const g of cfg.reward) {
+        wallet.change({ userId: referrer.id, appId: g.appId, delta: g.points, type: 'grant', idemKey: `referral:${user.id}:${g.appId}`, ref: `invite:${user.id}`, note: '邀请奖励' });
+      }
+      return { referrerId: referrer.id, grants: cfg.reward };
     },
 
     // ---------- 引流口令 ----------

@@ -62,7 +62,12 @@ src/
     licenses.js        授权、设备绑定、试用、Ed25519 签名
     mailer.js          极简 SMTP（465 TLS / 587 STARTTLS）
     admin.js           后台统计和列表
-public/                原生 HTML + JS 前端（ui.js 共用工具）
+public/                原生 HTML + JS 前端，零依赖
+  assets/style.css     设计系统（颜色 token 浅色/深色跟随系统、字号、间距、圆角、阴影）+ 通用组件 + 账号中心 / 登录 / 后台布局
+  assets/site.css      /members、/publisher 落地页的额外样式（同一套 token）
+  assets/ui.js         共用：请求、h() 建 DOM、表单弹窗、dataTable（窄屏每行变卡片）、邀请规则文案
+  assets/account.js    账号中心：左侧导航（窄屏变横向标签）+ 概览（余额卡片、去使用）、兑换 / 会员、购买、邀请、授权、订单、账号
+  assets/admin.js      后台：分组侧栏（窄屏抽屉）+ 顶栏面包屑，各分栏先渲染到新容器再换上，快速切换不串页
 scripts/backup.js      备份数据库 + 私钥
 deploy/flow.yaml       Flow 流水线
 ```
@@ -171,9 +176,9 @@ func verify(token string, pub ed25519.PublicKey) (map[string]any, bool) {
 
 ## 邀请返利
 
-每个用户有 8 位邀请码，账号中心和 `/members` 显示邀请链接 `/login?mode=register&ref=<码>`（任何页面带 `?ref=` 都会记 30 天 Cookie）。注册时记邀请人。后台「会员套餐」页的「邀请返利」设置点数发到哪个网站应用、邀请人奖励点数、被邀请人注册奖励点数（默认 0）。奖励直接发点数，不发会员天数（2026-12-16 改：发会员天数容易让人误解）；旧的天数设置不再生效，要重新设。
+每个用户有 8 位邀请码，账号中心和 `/members` 显示邀请链接 `/login?mode=register&ref=<码>`（任何页面带 `?ref=` 都会记 30 天 Cookie）。注册时记邀请人。后台「会员套餐」页的「邀请返利」按网站应用分别设邀请人奖励点数和被邀请人注册奖励点数（每个网站一格，0 不发，默认都是 0），所有填了的网站一起发。奖励直接发点数，不发会员天数（2026-12-16 改：发会员天数容易让人误解）；旧的天数设置不再生效，旧的单应用点数设置当成只有那一个应用。设置存 `settings.referral = { reward: {应用ID: 点数}, invitee: {...} }`，接口 `PUT /api/admin/settings/referral` 同样结构；`/api/me/invite` 的 `reward` 是 `{ reward: [{appId, appName, pointsName, points}], invitee: [...] }`，`rewardedPoints` 按应用汇总已发的。
 
-被邀请人**第一笔在线支付**到账时给邀请人发点数（`referral_rewards` 记应用和点数）：手动确认收款不算；同一个被邀请人只奖励一次；第一笔在线支付时没配奖励，以后也不补。
+被邀请人**第一笔在线支付**到账时给邀请人按各网站发点数（`referral_rewards` 只记「奖励过了」和总点数，明细在流水，幂等键 `referral:<被邀请人>:<应用>`）：手动确认收款不算；同一个被邀请人只奖励一次；第一笔在线支付时没配奖励，以后也不补。
 
 ## 渠道来源和引流口令
 

@@ -179,17 +179,20 @@ test('会员：赠送天数按天折算点数，后台加减天数记审计，�
 test('邀请返利：注册记邀请人、发点数、第一笔在线支付只奖励一次、手动确认收款不算、无效邀请码不记', async (t) => {
   const { s, admin, pay, user } = await setup(t);
   const prod = (await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '小包', priceCents: 990, points: 10 })).data.product;
-  const bal = (id) => s.db.prepare("SELECT COALESCE(SUM(delta), 0) AS n FROM ledger WHERE user_id = ? AND app_id = 'write' AND type = 'grant'").get(id).n;
-  assert.equal((await admin.put('/api/admin/settings/referral', { appId: '', rewardPoints: 50 })).status, 400, '有点数要选应用');
-  assert.equal((await admin.put('/api/admin/settings/referral', { appId: 'member', rewardPoints: 50 })).status, 400, '只能是网站应用');
-  assert.equal((await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 50, inviteePoints: 20 })).status, 200);
+  const bal = (id, app = 'write') => s.db.prepare("SELECT COALESCE(SUM(delta), 0) AS n FROM ledger WHERE user_id = ? AND app_id = ? AND type = 'grant'").get(id, app).n;
+  assert.equal((await admin.put('/api/admin/settings/referral', { reward: { member: 50 } })).status, 400, '只能是网站应用');
+  assert.equal((await admin.put('/api/admin/settings/referral', { reward: { write: -1 } })).status, 400);
+  const saved = await admin.put('/api/admin/settings/referral', { reward: { write: 50, image: 30 }, invitee: { write: 20, image: 0 } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.referral.invitee.map((g) => g.appId), ['write'], '0 点的不列');
 
   const inviter = await user('inviter@b.com');
   const inv = (await inviter.get('/api/me/invite')).data;
   assert.match(inv.code, /^[2-9A-HJ-NP-Z]{8}$/);
   assert.equal(inv.url, `http://pass.test/login?mode=register&ref=${inv.code}`);
   assert.equal((await inviter.get('/api/me/invite')).data.code, inv.code, '邀请码不变');
-  assert.deepEqual(inv.reward, { appName: '智写无忧', pointsName: '点', rewardPoints: 50, inviteePoints: 20 });
+  assert.deepEqual(inv.reward.reward.map((g) => [g.appId, g.points]), [['write', 50], ['image', 30]]);
+  assert.deepEqual(inv.reward.invitee.map((g) => [g.appName, g.pointsName, g.points]), [['智写无忧', '点', 20]]);
 
   // 访问邀请链接记 cookie，注册时归到邀请人，并给被邀请人发点数
   const friend = s.client();
@@ -199,7 +202,7 @@ test('邀请返利：注册记邀请人、发点数、第一笔在线支付只�
   assert.equal(friend.cookies.has('pass_ref'), false, '注册后清掉');
   friend.id = reg.data.user.id;
   assert.equal(s.db.prepare('SELECT referred_by FROM users WHERE id = ?').get(friend.id).referred_by, inviter.id);
-  assert.equal(bal(friend.id), 20, '被邀请人注册奖励 20 点');
+  assert.deepEqual([bal(friend.id), bal(friend.id, 'image')], [20, 0], '被邀请人注册奖励 20 点');
   assert.equal((await friend.get('/api/me')).data.memberships.length, 0, '不再发会员');
 
   // 手动确认收款不算在线支付
@@ -209,11 +212,11 @@ test('邀请返利：注册记邀请人、发点数、第一笔在线支付只�
 
   await pay(friend, { productId: prod.id });
   await pay(friend, { productId: prod.id });
-  assert.equal(bal(inviter.id), 50, '只奖励一次');
+  assert.deepEqual([bal(inviter.id), bal(inviter.id, 'image')], [50, 30], '每个应用各发一次，只奖励一次');
   assert.equal((await inviter.get('/api/me')).data.memberships.length, 0);
   const stats = (await inviter.get('/api/me/invite')).data;
   assert.deepEqual([stats.invited, stats.rewardedCount], [1, 1]);
-  assert.deepEqual(stats.rewardedPoints, [{ appId: 'write', appName: '智写无忧', pointsName: '点', points: 50 }]);
+  assert.deepEqual(stats.rewardedPoints.map((x) => [x.appId, x.points]), [['write', 50], ['image', 30]]);
 
   // 无效邀请码不记；已登录用户访问自己的邀请链接不影响什么
   const other = s.client();
@@ -224,14 +227,18 @@ test('邀请返利：注册记邀请人、发点数、第一笔在线支付只�
   await inviter.get(`/login?ref=${inv.code}`);
   assert.equal((await inviter.get('/api/me/invite')).data.invited, 1);
   // 被邀请人第一笔在线支付发生在没配奖励时，以后也不补
-  await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 0, inviteePoints: 0 });
+  await admin.put('/api/admin/settings/referral', {});
   const late = s.client();
   await late.get(`/login?ref=${inv.code}`);
   await late.post('/api/auth/register', { email: 'late@b.com', password: 'password123' });
   await pay(late, { productId: prod.id });
-  await admin.put('/api/admin/settings/referral', { appId: 'write', rewardPoints: 50, inviteePoints: 0 });
+  await admin.put('/api/admin/settings/referral', { reward: { write: 50 } });
   await pay(late, { productId: prod.id });
   assert.equal(bal(inviter.id), 50);
+
+  // 旧的单应用设置当成只有这一个应用
+  s.db.prepare("UPDATE settings SET value = ? WHERE key = 'referral'").run(JSON.stringify({ appId: 'image', rewardPoints: 9, inviteePoints: 0 }));
+  assert.deepEqual((await admin.get('/api/admin/growth-settings')).data.referral, { reward: [{ appId: 'image', appName: '显影', pointsName: '积分', points: 9 }], invitee: [] });
 });
 
 test('渠道来源和引流口令：/go 防开放重定向、口令每人一次、次数上限、补渠道、渠道统计', async (t) => {

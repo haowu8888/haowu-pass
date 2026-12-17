@@ -1,6 +1,9 @@
-import { api, confirmAction, copy, dt, duration, h, money, mount, openForm, run, showSecret, toast } from './ui.js';
+import { api, confirmAction, copy, dataTable, dt, duration, h, money, mount, openForm, run, showSecret, toast } from './ui.js';
 
-const main = document.getElementById('main');
+// 每次切换分栏先渲染到新容器，加载完且仍是最新的一次才换上去：快速连点不会被慢的那次盖掉
+const mainEl = document.getElementById('main');
+let main = mainEl;
+let routeSeq = 0;
 const ORDER_STATUS = { pending: ['待付款', 'warn'], paid: ['已完成', 'ok'], expired: ['已过期', ''], cancelled: ['已取消', ''] };
 const CHANNEL = { alipay: '支付宝官方', wxpay: '微信支付官方', epay: '易支付', manual: '手动处理' };
 const METHOD = { alipay: '支付宝', wechat: '微信支付' };
@@ -8,9 +11,7 @@ const LEDGER_TYPE = { welcome: '新用户赠送', grant: '赠送', recharge: '�
 let appsCache = [];
 
 const pill = ([label, tone]) => h('span', { class: `pill ${tone}` }, label);
-const table = (head, rows, empty = '暂无数据') => h('div', { class: 'table-wrap' }, h('table', {},
-  h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, c)))),
-  h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: head.length, class: 'empty' }, empty)))));
+const table = (head, rows, empty = '暂无数据') => dataTable(head, rows, { empty });
 const btn = (label, onclick, cls = '') => h('button', { class: `btn small ${cls}`, type: 'button', onclick: (e) => run(e.currentTarget, onclick) }, label);
 // 内置应用 member（通用会员订单挂在它下面）不出现在选择框里
 const appOptions = (filter = () => true) => appsCache.filter((a) => !a.builtin && filter(a)).map((a) => ({ value: a.id, label: `${a.name}（${a.id}）` }));
@@ -24,7 +25,7 @@ async function loadApps() {
 // ---------- 概览 ----------
 async function overview() {
   const s = await api('GET', '/api/admin/summary');
-  const stat = (label, value, sub) => h('div', { class: 'card stat' }, h('span', { class: 'label' }, label), h('span', { class: 'value' }, value), sub && h('span', { class: 'sub' }, sub));
+  const stat = (label, value, sub, cls = '') => h('div', { class: `card stat ${cls}` }, h('span', { class: 'label' }, label), h('span', { class: 'value' }, value), sub && h('span', { class: 'sub' }, sub));
   const days = [];
   for (let i = 29; i >= 0; i -= 1) {
     const d = new Date(Date.now() + 8 * 3600_000 - i * 86400_000).toISOString().slice(0, 10);
@@ -34,7 +35,7 @@ async function overview() {
   mount(main,
     title('概览'),
     h('div', { class: 'stats' },
-      stat('今日收入', money(s.revenueToday.cents), `${s.revenueToday.n} 单`),
+      stat('今日收入', money(s.revenueToday.cents), `${s.revenueToday.n} 单`, 'hero'),
       stat('近 7 天', money(s.revenue7d.cents), `${s.revenue7d.n} 单`),
       stat('近 30 天', money(s.revenue30d.cents), `${s.revenue30d.n} 单`),
       stat('累计', money(s.revenueAll.cents), `${s.revenueAll.n} 单（不含手动确认）`),
@@ -42,13 +43,14 @@ async function overview() {
       stat('有效授权', s.activeLicenses, `绑定电脑 ${s.activeDevices} 台`),
       stat('试用中', s.activeTrials, '台电脑'),
       stat('待付款订单', s.pendingOrders, '24 小时内')),
-    h('div', { class: 'card section' },
-      h('h2', {}, '近 30 天每日收入'),
-      h('div', { class: 'bars', role: 'img', 'aria-label': '近 30 天每日收入柱状图' },
-        days.map((d) => h('div', { class: 'bar', style: `height:${Math.round((d.cents / max) * 100)}%`, title: `${d.day}：${money(d.cents)}，${d.n} 单` }))),
-      h('div', { class: 'axis' }, h('span', {}, days[0].day.slice(5)), h('span', {}, `最高 ${money(max === 1 ? 0 : max)}`), h('span', {}, '今天'))),
-    h('div', { class: 'section' }, h('h2', {}, '近 30 天各应用收入'),
-      table(['应用', '收入', '订单数'], s.byApp.map((a) => h('tr', {}, h('td', {}, a.appName), h('td', { class: 'num' }, money(a.cents)), h('td', { class: 'num' }, a.n))))));
+    h('div', { class: 'split' },
+      h('div', { class: 'card section' },
+        h('div', { class: 'chart-head' }, h('h2', {}, '近 30 天每日收入'), h('span', { class: 'muted small' }, `最高 ${money(max === 1 ? 0 : max)} / 天`)),
+        h('div', { class: 'bars', role: 'img', 'aria-label': '近 30 天每日收入柱状图' },
+          days.map((d) => h('div', { class: 'bar', style: `height:${Math.round((d.cents / max) * 100)}%`, title: `${d.day}：${money(d.cents)}，${d.n} 单` }))),
+        h('div', { class: 'axis' }, h('span', {}, days[0].day.slice(5)), h('span', {}, days[15].day.slice(5)), h('span', {}, '今天'))),
+      h('div', { class: 'section' }, h('h2', {}, '近 30 天各应用收入'),
+        dataTable(['应用', '收入', '订单数'], s.byApp.map((a) => h('tr', {}, h('td', {}, a.appName), h('td', { class: 'num' }, money(a.cents)), h('td', { class: 'num' }, a.n))), { stack: false }))));
 }
 
 // ---------- 手动充值 & 代用兑换码 ----------
@@ -152,33 +154,43 @@ async function users() {
 
 async function userDetail(id, reload) {
   const d = await api('GET', `/api/admin/users/${id}`);
-  const dialog = h('dialog', { class: 'dialog', style: 'width:min(720px, calc(100vw - 32px))' },
-    h('h2', {}, d.user.email),
-    h('dl', { class: 'kv' },
-      h('dt', {}, '昵称'), h('dd', {}, d.user.displayName || '—'),
-      h('dt', {}, '邮箱验证'), h('dd', {}, d.user.emailVerified ? '已验证' : '未验证'),
-      h('dt', {}, '状态'), h('dd', {}, d.user.status === 'active' ? '正常' : '已停用')),
-    h('h3', {}, '余额'),
-    d.wallets.length ? h('p', {}, d.wallets.map((w) => `${w.appName}：${w.balance}`).join('　')) : h('p', { class: 'muted' }, '没有余额'),
-    h('h3', {}, '授权'),
-    d.licenses.length ? h('ul', {}, d.licenses.map((l) => h('li', {}, `${l.appName} ${l.plan} · ${l.key} · ${l.expiresAt ? `到期 ${dt(l.expiresAt, false)}` : '永久'}${l.status !== 'active' ? '（已停用）' : ''}`))) : h('p', { class: 'muted' }, '没有授权'),
-    h('h3', {}, '通用会员'),
-    d.memberships.length
-      ? h('ul', {}, d.memberships.map((m) => h('li', {}, `${m.name} · 到期 ${dt(m.expiresAt)}${m.active ? '' : '（已过期）'} · 已发 ${m.periods} 期`)))
-      : h('p', { class: 'muted' }, '没有会员'),
+  const block = (label, ...content) => h('div', { class: 'dialog-block' }, h('h3', {}, label), ...content);
+  const dialog = h('dialog', { class: 'dialog wide' },
+    h('div', { class: 'section-head' }, h('h2', {}, d.user.email),
+      d.user.status === 'active' ? pill(['正常', 'ok']) : pill(['已停用', 'bad'])),
+    userOps(d, id, reload, { close: () => dialog.close() }),
+    h('div', { class: 'detail-grid' },
+      block('基本信息', h('dl', { class: 'kv' },
+        h('dt', {}, '昵称'), h('dd', {}, d.user.displayName || '—'),
+        h('dt', {}, '邮箱验证'), h('dd', {}, d.user.emailVerified ? '已验证' : '未验证'),
+        h('dt', {}, '来源渠道'), h('dd', {}, d.signupSource || '—'),
+        h('dt', {}, '邀请人'), h('dd', {}, d.referrer || '—'),
+        h('dt', {}, '邀请了'), h('dd', {}, `${d.invite.invited} 人，奖励 ${d.invite.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、') || '—'}`))),
+      block('余额', d.wallets.length
+        ? h('dl', { class: 'kv' }, d.wallets.map((w) => [h('dt', {}, w.appName), h('dd', { class: 'num' }, w.balance)]))
+        : h('p', { class: 'muted small' }, '没有余额')),
+      block('授权', d.licenses.length
+        ? h('ul', {}, d.licenses.map((l) => h('li', {}, `${l.appName} ${l.plan} · `, h('span', { class: 'mono' }, l.key), ` · ${l.expiresAt ? `到期 ${dt(l.expiresAt, false)}` : '永久'}${l.status !== 'active' ? '（已停用）' : ''}`)))
+        : h('p', { class: 'muted small' }, '没有授权')),
+      block('通用会员', d.memberships.length
+        ? h('ul', {}, d.memberships.map((m) => h('li', {}, `${m.name} · 到期 ${dt(m.expiresAt)}${m.active ? '' : '（已过期）'} · 已发 ${m.periods} 期`)))
+        : h('p', { class: 'muted small' }, '没有会员'))),
     d.membershipLogs.length > 0 && h('details', {}, h('summary', { class: 'small' }, '会员变动记录'),
       table(['时间', '套餐', '天数', '来源', '到期'], d.membershipLogs.map((l) => h('tr', {},
         h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.planName), h('td', { class: 'num' }, l.days > 0 ? `+${l.days}` : l.days),
         h('td', { class: 'small' }, l.note || l.source), h('td', { class: 'num' }, dt(l.expiresAt, false)))))),
-    h('dl', { class: 'kv small' },
-      h('dt', {}, '来源渠道'), h('dd', {}, d.signupSource || '—'),
-      h('dt', {}, '邀请人'), h('dd', {}, d.referrer || '—'),
-      h('dt', {}, '邀请了'), h('dd', {}, `${d.invite.invited} 人，奖励 ${d.invite.rewardedPoints.map((x) => `${x.points} ${x.pointsName}（${x.appName}）`).join('、') || '—'}`)),
     h('h3', {}, '最近流水'),
     table(['时间', '应用', '类型', '变动', '余额'], d.ledger.map((l) => h('tr', {},
       h('td', { class: 'num' }, dt(l.createdAt)), h('td', {}, l.appName), h('td', {}, LEDGER_TYPE[l.type] || l.type, l.note && h('div', { class: 'muted small' }, l.note)),
       h('td', { class: 'num' }, l.delta > 0 ? `+${l.delta}` : l.delta), h('td', { class: 'num' }, l.balanceAfter)))),
-    h('div', { class: 'actions' },
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', onclick: () => dialog.close() }, '关闭')));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function userOps(d, id, reload, dialog) {
+  return h('div', { class: 'toolbar' },
       btn('手动充值', async () => {
         if (await manualRecharge(d.user, reload)) { dialog.close(); userDetail(id, reload); }
       }),
@@ -229,11 +241,7 @@ async function userDetail(id, reload) {
         : btn('恢复账号', async () => {
           await api('POST', `/api/admin/users/${id}/status`, { status: 'active' });
           dialog.close(); reload();
-        }),
-      h('button', { class: 'btn primary', type: 'button', onclick: () => dialog.close() }, '关闭')));
-  dialog.addEventListener('close', () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+        }));
 }
 
 // ---------- 订单 ----------
@@ -395,7 +403,7 @@ async function redeem() {
 async function batchCodes(b) {
   const { items } = await api('GET', `/api/admin/redeem/batches/${b.id}/codes`);
   const STATUS = { unused: ['未使用', 'ok'], used: ['已使用', 'brand'], void: ['已作废', ''] };
-  const dialog = h('dialog', { class: 'dialog', style: 'width:min(640px, calc(100vw - 32px))' },
+  const dialog = h('dialog', { class: 'dialog mid' },
     h('h2', {}, `批次 ${b.batchNo}`),
     h('p', { class: 'muted small' }, '只显示尾号。'),
     table(['尾号', '状态', '使用人', '使用时间', ''], items.map((c) => h('tr', {},
@@ -612,6 +620,7 @@ async function settings() {
   };
   mount(main,
     title('收款与邮件'),
+    h('div', { class: 'cards-2' },
     h('div', { class: 'card section' },
       h('div', { class: 'section-head' }, h('h2', {}, '支付宝官方'), s.alipay.enabled ? pill(['已开启', 'ok']) : pill(['未开启', ''])),
       h('dl', { class: 'kv' },
@@ -673,7 +682,7 @@ async function settings() {
       h('dl', { class: 'kv' },
         h('dt', {}, '购买链接'), h('dd', {}, s.shop.buyUrl || '—'),
         h('dt', {}, '提示'), h('dd', {}, s.shop.notice || '—')),
-      h('div', { class: 'toolbar' }, btn('修改', editShop, 'primary'))));
+      h('div', { class: 'toolbar' }, btn('修改', editShop, 'primary')))));
 }
 
 // ---------- 会员套餐 + 邀请返利 ----------
@@ -703,20 +712,26 @@ async function members() {
     if (ok) members();
   };
   const r = g.referral;
-  const unit = r.pointsName || '点';
   const editReferral = async () => {
+    const reward = Object.fromEntries((r.reward || []).map((x) => [x.appId, x.points]));
+    const invitee = Object.fromEntries((r.invitee || []).map((x) => [x.appId, x.points]));
+    const active = apps.filter((a) => a.active);
+    if (!active.length) { toast('请先在「应用」里接入网站应用', 'error'); return; }
     const ok = await openForm({
       title: '邀请返利',
-      intro: '直接发某个网站的点数：被邀请人第一笔在线支付到账时发给邀请人（同一个被邀请人只奖励一次，手动确认收款不算）；也可以给被邀请人发注册奖励。',
-      fields: [
-        { name: 'appId', label: '点数发到哪个应用', type: 'select', value: r.appId ?? '', options: [{ value: '', label: '不奖励' }, ...apps.filter((a) => a.active).map((a) => ({ value: a.id, label: `${a.name}（${a.pointsName}）` }))] },
-        { name: 'rewardPoints', label: '邀请人奖励点数', type: 'number', value: r.rewardPoints, min: 0, step: 1 },
-        { name: 'inviteePoints', label: '被邀请人注册奖励点数', type: 'number', value: r.inviteePoints, min: 0, step: 1, hint: '0 表示不送' }
-      ],
-      onSubmit: (v) => api('PUT', '/api/admin/settings/referral', { appId: v.appId || null, rewardPoints: Number(v.rewardPoints || 0), inviteePoints: Number(v.inviteePoints || 0) })
+      intro: '按网站分别发点数，可以几个网站同时发，0 表示不发。邀请人奖励在被邀请人第一笔在线支付到账时发（同一个被邀请人只奖励一次，手动确认收款不算）；被邀请人奖励在注册时发。',
+      fields: active.flatMap((a) => [
+        { name: `r_${a.id}`, label: `邀请人得「${a.name}」${a.pointsName}`, type: 'number', value: reward[a.id] ?? 0, min: 0, step: 1, half: true },
+        { name: `i_${a.id}`, label: `被邀请人注册送「${a.name}」${a.pointsName}`, type: 'number', value: invitee[a.id] ?? 0, min: 0, step: 1, half: true }
+      ]),
+      onSubmit: (v) => api('PUT', '/api/admin/settings/referral', {
+        reward: Object.fromEntries(active.map((a) => [a.id, Number(v[`r_${a.id}`] || 0)])),
+        invitee: Object.fromEntries(active.map((a) => [a.id, Number(v[`i_${a.id}`] || 0)]))
+      })
     });
     if (ok) { toast('已保存'); members(); }
   };
+  const list = (items) => (items?.length ? items.map((x) => h('div', {}, `${x.appName} +${x.points} ${x.pointsName}`)) : '不发');
   mount(main,
     title('会员套餐', btn('新建套餐', () => edit(null), 'primary')),
     h('p', { class: 'muted small' }, '一张会员覆盖多个网站应用：开通后立刻发第一期点数，之后每 30 天一期，直到到期。用户可以同时有几个套餐，权益叠加。用户在 /members 和账号中心购买。'),
@@ -729,10 +744,10 @@ async function members() {
       h('td', { class: 'actions' }, btn('编辑', () => edit(p))))), '还没有套餐'),
     h('div', { class: 'card section' },
       h('h2', {}, '邀请返利'),
+      h('p', { class: 'muted small' }, '按网站分别发点数。邀请人在被邀请人第一笔在线支付到账后得，被邀请人注册即得。'),
       h('dl', { class: 'kv' },
-        h('dt', {}, '发到'), h('dd', {}, r.appId ? r.appName : '不奖励'),
-        h('dt', {}, '邀请人'), h('dd', {}, r.appId && r.rewardPoints ? `被邀请人第一笔在线支付后 +${r.rewardPoints} ${unit}` : '—'),
-        h('dt', {}, '被邀请人'), h('dd', {}, r.appId && r.inviteePoints ? `注册即送 ${r.inviteePoints} ${unit}` : '—')),
+        h('dt', {}, '邀请人'), h('dd', {}, list(r.reward)),
+        h('dt', {}, '被邀请人'), h('dd', {}, list(r.invitee))),
       h('div', { class: 'toolbar' }, btn('修改', editReferral, 'primary'))));
 }
 
@@ -867,19 +882,39 @@ async function audit() {
       h('td', { class: 'mono small' }, a.ip)))));
 }
 
+// ---------- 窄屏侧栏：抽屉 ----------
+const shell = document.getElementById('shell');
+const menuBtn = document.getElementById('menu-btn');
+function setNav(open) {
+  shell.classList.toggle('nav-open', open);
+  menuBtn.setAttribute('aria-expanded', String(open));
+}
+menuBtn.addEventListener('click', () => setNav(!shell.classList.contains('nav-open')));
+document.getElementById('side-backdrop').addEventListener('click', () => setNav(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && shell.classList.contains('nav-open')) setNav(false); });
+
 const VIEWS = { overview, users, orders, products, redeem, licenses, members, promos, channels, apps, settings, audit };
 
 async function route() {
   const name = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : 'overview';
   document.querySelectorAll('#nav a').forEach((a) => {
-    if (a.getAttribute('href') === `#${name}`) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
+    if (a.getAttribute('href') === `#${name}`) {
+      a.setAttribute('aria-current', 'page');
+      document.getElementById('crumb').textContent = a.textContent.trim();
+    } else a.removeAttribute('aria-current');
   });
+  setNav(false);
+  const token = ++routeSeq;
+  const view = h('div', { class: 'view' });
+  main = view;
   try {
     await VIEWS[name]();
   } catch (err) {
-    mount(main, h('p', { class: 'form-error' }, err.message));
+    mount(view, h('p', { class: 'form-error' }, err.message));
   }
+  if (token !== routeSeq) return;
+  mount(mainEl, view);
+  window.scrollTo(0, 0);
 }
 
 (async () => {
@@ -889,7 +924,9 @@ async function route() {
       mount(main, h('p', {}, '需要管理员权限。'));
       return;
     }
-    document.getElementById('who').textContent = me.user.email;
+    const who = document.getElementById('who');
+    who.title = me.user.email;
+    mount(who, h('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(me.user.displayName || me.user.email)][0].toUpperCase()), h('span', { class: 'name' }, me.user.email));
     document.querySelectorAll('.site-name').forEach((el) => { el.textContent = cfg.siteName; });
   } catch (err) {
     if (err.status === 401) location.replace(`/login?next=${encodeURIComponent('/admin' + location.hash)}`);

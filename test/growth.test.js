@@ -411,3 +411,19 @@ test('运维令牌：鉴权、summary 口径、口令幂等建码', async (t) =>
   assert.equal((await ops.get('/api/ops/summary', auth)).status, 401);
 });
 
+
+test('删除商品：已下的订单保留快照，订单上的商品关联置空', async (t) => {
+  const { s, admin, pay, user } = await setup(t);
+  const prod = (await admin.post('/api/admin/products', { appId: 'write', kind: 'points', name: '小包', priceCents: 990, points: 10 })).data.product;
+  const u = await user('del@example.com');
+  const paid = await pay(u, { productId: prod.id });
+  const pending = (await u.post('/api/orders', { productId: prod.id, method: 'alipay' })).data.order;
+  assert.equal((await admin.del(`/api/admin/products/${prod.id}`)).status, 200);
+  assert.equal((await admin.get('/api/admin/products')).data.items.length, 0);
+  assert.equal((await admin.del(`/api/admin/products/${prod.id}`)).status, 404);
+  const orders = (await admin.get('/api/admin/orders')).data.items;
+  assert.ok(orders.some((o) => o.orderNo === paid.orderNo && o.name.includes('小包')));
+  assert.ok(orders.some((o) => o.orderNo === pending.orderNo));
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM orders WHERE product_id IS NOT NULL').get().n, 0);
+  assert.equal((await u.get('/api/me')).data.wallets.find((w) => w.appId === 'write').balance, 10);
+});

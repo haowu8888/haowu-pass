@@ -1,3 +1,4 @@
+import { tx } from '../db/connection.js';
 import { badRequest, notFound } from '../shared/errors.js';
 
 export function publicProduct(p) {
@@ -86,6 +87,17 @@ export function createProducts({ db, apps, now }) {
           active = ?, sort = ?, updated_at = ? WHERE id = ?
       `).run(v.name, v.description, v.priceCents, v.points, v.plan, v.durationDays, v.maxDevices, v.active, v.sort, iso(), id);
       return this.get(id);
+    },
+
+    /** 删除商品：订单里存了快照，只把订单上的 product_id 置空 */
+    remove(id) {
+      const p = this.get(id);
+      if (!p) throw notFound('商品不存在');
+      tx(db, () => {
+        db.prepare('UPDATE orders SET product_id = NULL WHERE product_id = ?').run(id);
+        db.prepare('DELETE FROM products WHERE id = ?').run(id);
+      });
+      return p;
     }
   };
 }

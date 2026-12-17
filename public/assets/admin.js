@@ -142,6 +142,7 @@ async function users() {
       h('td', { class: 'num' }, dt(u.createdAt)), h('td', { class: 'num' }, dt(u.lastLoginAt)),
       h('td', { class: 'actions' },
         btn('充值', () => manualRecharge(u, load)),
+        btn('发会员', () => grantMembership(u, load)),
         btn('详情', () => userDetail(u.id, load)))))));
   };
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(null, load); });
@@ -150,6 +151,28 @@ async function users() {
     h('div', { class: 'toolbar' }, q, btn('搜索', load)),
     list);
   await load();
+}
+
+/** 手动发会员（月卡等）：天数默认取套餐天数，负数缩短 */
+async function grantMembership(user, reload) {
+  const { items: plans } = await api('GET', '/api/admin/member-plans');
+  if (!plans.length) { toast('请先在「会员套餐」里建套餐', 'error'); return false; }
+  const ok = await openForm({
+    title: `发会员：${user.email}`,
+    intro: '开通或延长（从现在和原到期较晚的一天起算，新开通立刻发第一期点数）；天数填负数是缩短。会记操作日志。',
+    fields: [
+      { name: 'planId', label: '套餐', type: 'select', value: plans.find((p) => p.active)?.id, options: plans.map((p) => ({ value: p.id, label: `${p.name}（${p.durationDays} 天）${p.active ? '' : '（已下架）'}` })) },
+      { name: 'days', label: '天数', type: 'number', step: 1, placeholder: '留空 = 套餐天数', hint: '例如月卡留空即可；减 7 天填 -7' },
+      { name: 'note', label: '原因', placeholder: '例如：闲鱼卖卡 / 补偿' }
+    ],
+    onSubmit: (v) => {
+      const plan = plans.find((p) => String(p.id) === String(v.planId));
+      const days = v.days === '' ? plan.durationDays : Number(v.days);
+      return api('POST', `/api/admin/users/${user.id}/membership`, { planId: Number(v.planId), days, note: v.note });
+    }
+  });
+  if (ok) { toast('已发放'); reload?.(); }
+  return ok;
 }
 
 async function userDetail(id, reload) {
@@ -197,20 +220,8 @@ function userOps(d, id, reload, dialog) {
       btn('使用兑换码', async () => {
         if (await adminRedeem(d.user, reload)) { dialog.close(); userDetail(id, reload); }
       }),
-      btn('会员天数', async () => {
-        const { items: plans } = await api('GET', '/api/admin/member-plans');
-        if (!plans.length) { toast('请先在「会员套餐」里建套餐', 'error'); return; }
-        const ok = await openForm({
-          title: '调整会员天数',
-          intro: '正数开通或延长（从现在和原到期较晚的一天起算，新开通立刻发第一期点数），负数缩短。会记操作日志。',
-          fields: [
-            { name: 'planId', label: '套餐', type: 'select', options: plans.map((p) => ({ value: p.id, label: `${p.name}${p.active ? '' : '（已下架）'}` })) },
-            { name: 'days', label: '天数', type: 'number', step: 1, hint: '例如 30；减 7 天填 -7' },
-            { name: 'note', label: '原因', placeholder: '例如：闲鱼卖卡 / 补偿' }
-          ],
-          onSubmit: (v) => api('POST', `/api/admin/users/${id}/membership`, { planId: Number(v.planId), days: Number(v.days), note: v.note })
-        });
-        if (ok) { dialog.close(); toast('已调整'); userDetail(id, reload); }
+      btn('发会员 / 调天数', async () => {
+        if (await grantMembership(d.user, reload)) { dialog.close(); userDetail(id, reload); }
       }),
       btn('调整余额', async () => {
         const ok = await openForm({
@@ -335,7 +346,12 @@ async function products() {
       h('td', {}, p.appName), h('td', {}, p.name, p.description && h('div', { class: 'muted small' }, p.description)),
       h('td', { class: 'num' }, money(p.priceCents)), h('td', {}, grantSummary(p)),
       h('td', {}, p.active ? pill(['上架', 'ok']) : pill(['下架', ''])), h('td', { class: 'num' }, p.sort),
-      h('td', { class: 'actions' }, btn('编辑', () => edit(p)))))));
+      h('td', { class: 'actions' }, btn('编辑', () => edit(p)), btn('删除', async () => {
+        if (!await confirmAction({ title: `删除「${p.appName} · ${p.name}」？`, message: '删除后不能恢复。已下的订单保留商品快照，不受影响；只想暂时不卖可以编辑改成下架。', confirmText: '删除', danger: true })) return;
+        await api('DELETE', `/api/admin/products/${p.id}`);
+        toast('已删除');
+        products();
+      }, 'danger'))))));
 }
 
 async function pickKind(withMembership = false) {

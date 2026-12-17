@@ -499,6 +499,10 @@ export function createApp({ db, config, now = () => new Date(), fetchImpl = fetc
     act(ctx, 'admin.product.update', p.id, publicProduct(p));
     return { product: publicProduct(p) };
   }, ADMIN);
+  del('/api/admin/products/:id', (ctx) => {
+    const p = products.remove(id(ctx.params.id));
+    act(ctx, 'admin.product.delete', p.id, publicProduct(p));
+  }, ADMIN);
 
   get('/api/admin/redeem/batches', () => ({ items: redeem.listBatches() }), ADMIN);
   post('/api/admin/redeem/batches', (ctx) => {

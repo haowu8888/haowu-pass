@@ -320,6 +320,11 @@ const MIGRATIONS = [
   -- 邀请奖励改成直接发某个网站应用的点数（原来发会员天数，容易误解）
   ALTER TABLE referral_rewards ADD COLUMN app_id TEXT REFERENCES apps(id);
   ALTER TABLE referral_rewards ADD COLUMN points INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
+  -- 灵站工坊补一句话介绍（只填空的，后台改过的不动）
+  UPDATE apps SET intro = '一句话让 AI 生成网站，也能套行业模板或粘贴 HTML，自带子域名、访问统计和留言收件箱；用平台模型按次扣点。'
+    WHERE intro = '' AND (id IN ('website', 'subsite', 'subsite-studio') OR name LIKE '%灵站%');
   `
 ];
 
